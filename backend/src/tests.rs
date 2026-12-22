@@ -993,3 +993,123 @@ async fn google_requests_stop_at_the_daily_limit(db: PgPool) {
     assert!(get(&app, &address, &cookie).await["address"].is_string());
     assert_eq!(used().await, 1);
 }
+
+#[sqlx::test]
+async fn people_hear_when_someone_else_moves_their_stop(db: PgPool) {
+    let app = app(db);
+    let (ana, trip) = owner_with_trip(&app).await;
+    call(
+        &app,
+        "POST",
+        &format!("{trip}/invite"),
+        Some(&ana),
+        Value::Null,
+    )
+    .await;
+    let token = get(&app, &trip, &ana).await["invite_token"].clone();
+    let join = format!("/api/invites/{}/join", token.as_str().unwrap());
+    let mut others = vec![];
+    for name in ["Ben", "Cat"] {
+        let cookie = session(&sign_up(&app, &format!("{name}@example.com")).await);
+        let res = call(&app, "POST", &join, Some(&cookie), json!({ "name": name })).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        others.push(cookie);
+    }
+    let (ben, cat) = (&others[0], &others[1]);
+    let people = get(&app, &trip, &ana).await["people"].clone();
+    let (ana_id, ben_id) = (people[0]["id"].clone(), people[1]["id"].clone());
+
+    // Dinner is for Ana and Ben. Cat isn't going.
+    let mut dinner = stop("2027-05-01", Some("18:00"), "Dinner");
+    dinner["people"] = json!([ana_id, ben_id]);
+    call(
+        &app,
+        "POST",
+        &format!("{trip}/stops"),
+        Some(&ana),
+        dinner.clone(),
+    )
+    .await;
+    let id = get(&app, &trip, &ana).await["stops"][0]["id"].clone();
+    let path = format!("{trip}/stops/{id}");
+    let mut version = 0;
+    let mut save = |who: &str, body: &Value| {
+        version += 1;
+        let mut body = body.clone();
+        body["version"] = json!(version);
+        let (app, path, who) = (app.clone(), path.clone(), who.to_owned());
+        async move {
+            let res = call(&app, "PUT", &path, Some(&who), body).await;
+            assert_eq!(res.status(), StatusCode::NO_CONTENT);
+        }
+    };
+    let changes = |who: &str| {
+        let (app, who) = (app.clone(), who.to_owned());
+        async move { get(&app, "/api/changes", &who).await }
+    };
+
+    // Adding a stop, or changing something other than its time, tells nobody.
+    dinner["notes"] = json!("Bring cash");
+    save(&ana, &dinner).await;
+    assert_eq!(changes(ben).await, json!([]));
+
+    dinner["start_time"] = json!("19:00");
+    save(&ana, &dinner).await;
+    let first = changes(ben).await[0].clone();
+    assert_eq!(first["title"], "Dinner");
+    assert_eq!(first["trip_name"], "Lisbon");
+    assert_eq!(first["changed_by"], "Ana");
+    assert_eq!(
+        (&first["old_start_time"], &first["start_time"]),
+        (&json!("18:00"), &json!("19:00"))
+    );
+    assert_eq!(changes(&ana).await, json!([]), "not the person who did it");
+    assert_eq!(changes(cat).await, json!([]), "not someone who isn't going");
+
+    // Moving it again is still one change, from the time Ben last knew.
+    dinner["day"] = json!("2027-05-02");
+    dinner["start_time"] = Value::Null;
+    save(&ana, &dinner).await;
+    let list = changes(ben).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["old_start_time"], "18:00");
+    assert_eq!(list[0]["start_time"], Value::Null);
+    assert_eq!(list[0]["old_day"], "2027-05-01");
+    assert_eq!(list[0]["day"], "2027-05-02");
+
+    let seen = |who: &str, id: &Value| {
+        let (app, who, body) = (app.clone(), who.to_owned(), json!({ "ids": [id] }));
+        async move {
+            let res = call(&app, "POST", "/api/changes/seen", Some(&who), body).await;
+            assert_eq!(res.status(), StatusCode::NO_CONTENT);
+        }
+    };
+    // Neither an outdated dismissal nor someone else's hides it. Ben's own does.
+    seen(ben, &first["id"]).await;
+    seen(cat, &list[0]["id"]).await;
+    assert_eq!(changes(ben).await.as_array().unwrap().len(), 1);
+    seen(ben, &list[0]["id"]).await;
+    assert_eq!(changes(ben).await, json!([]));
+
+    // Moved and moved back: nothing to tell.
+    dinner["start_time"] = json!("20:00");
+    save(&ana, &dinner).await;
+    assert_eq!(changes(ben).await.as_array().unwrap().len(), 1);
+    dinner["start_time"] = Value::Null;
+    save(&ana, &dinner).await;
+    assert_eq!(changes(ben).await, json!([]));
+
+    // For everyone: Cat hears about it, until she's taken off the stop.
+    dinner["people"] = Value::Null;
+    dinner["start_time"] = json!("21:00");
+    save(ben, &dinner).await;
+    assert_eq!(changes(&ana).await[0]["changed_by"], "Ben");
+    assert_eq!(changes(cat).await.as_array().unwrap().len(), 1);
+    assert_eq!(changes(ben).await, json!([]));
+    dinner["people"] = json!([ana_id, ben_id]);
+    save(ben, &dinner).await;
+    assert_eq!(changes(cat).await, json!([]));
+
+    let res = call(&app, "GET", "/api/changes", None, Value::Null).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}

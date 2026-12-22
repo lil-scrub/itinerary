@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api'
+import { ChangeBanner, wasAt } from './changes'
 import { dateRange, daysBetween, longDay, shortDay, today } from './dates'
 import { names, toBlocks } from './people'
 import { Link } from './router'
@@ -11,7 +12,15 @@ const REFRESH_MS = 5000
 
 type Open = { adding: string } | { editing: number } | null
 
-export default function TripPage({ id, user }: { id: number; user: api.User }) {
+type Props = {
+  id: number
+  user: api.User
+  /** Time changes on this trip that the person hasn't dismissed. */
+  changes: api.Change[]
+  onDismiss: (seen: api.Change[]) => void
+}
+
+export default function TripPage({ id, user, changes, onDismiss }: Props) {
   const [trip, setTrip] = useState<api.TripDetail>()
   const [error, setError] = useState('')
   const [open, setOpen] = useState<Open>(null)
@@ -90,7 +99,7 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
 
   const isEditing = (s: api.Stop) => open !== null && 'editing' in open && open.editing === s.id
   const row = (s: api.Stop, clashes: Clashes, who?: string) => (
-    <StopRow key={s.id} stop={s} who={who} clashes={clashes.get(s.id)} mine={s.added_by_id === user.id} onEdit={() => setOpen({ editing: s.id })} findAddress={findAddress} />
+    <StopRow key={s.id} stop={s} who={who} clashes={clashes.get(s.id)} change={changes.find((c) => c.stop_id === s.id)} mine={s.added_by_id === user.id} onEdit={() => setOpen({ editing: s.id })} findAddress={findAddress} />
   )
   const rowOrForm = (s: api.Stop, clashes: Clashes, who?: string) =>
     isEditing(s) ? (
@@ -174,6 +183,8 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
 
       {error && <p className="banner" role="alert">Couldn't get the latest changes. {error}</p>}
 
+      <ChangeBanner changes={changes} onDismiss={onDismiss} />
+
       <div className="days">
         {isGroup && (
           <div className="viewing" role="group" aria-label="Whose plan to show">
@@ -210,15 +221,18 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
 
 type FindAddress = (stop: number, place: string) => Promise<string | null>
 type Clashes = Map<number, api.Stop[]>
-type RowProps = { stop: api.Stop; who?: string; clashes?: api.Stop[]; mine: boolean; onEdit: () => void; findAddress: FindAddress }
+type RowProps = { stop: api.Stop; who?: string; clashes?: api.Stop[]; change?: api.Change; mine: boolean; onEdit: () => void; findAddress: FindAddress }
 
-function StopRow({ stop, who, clashes, mine, onEdit, findAddress }: RowProps) {
+function StopRow({ stop, who, clashes, change, mine, onEdit, findAddress }: RowProps) {
   const length = stop.duration_minutes
   return (
     <li>
       {stop.start_time ? <time>{stop.start_time}</time> : <span className="any">Any time</span>}
       <div>
-        <strong>{stop.title}</strong>
+        <strong>
+          {stop.title}
+          {change && <> <span className="changed" role="img" aria-label={`Time changed, was ${wasAt(change)}`} title={`Was ${wasAt(change)}`}>!</span></>}
+        </strong>
         {length !== null && (
           <span className="length">
             {stop.start_time ? `Until ${endTime(stop.start_time, length)} (${formatDuration(length)})` : formatDuration(length)}

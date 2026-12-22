@@ -1,6 +1,7 @@
 import { Fragment, lazy, Suspense, useEffect, useState } from 'react'
 import * as api from './api'
 import AuthPage from './AuthPage'
+import { ChangeBanner, ChangeToast, useChanges } from './changes'
 import JoinPage, { pendingInvite } from './JoinPage'
 import Landing from './Landing'
 import PeoplePage from './PeoplePage'
@@ -28,6 +29,7 @@ export default function App() {
   const path = usePath()
   const [session, setSession] = useState<Session>({ status: 'loading' })
   const [logoutError, setLogoutError] = useState('')
+  const { changes, toast, closeToast, dismiss } = useChanges(session.status === 'in' ? session.user.id : null)
 
   function loadSession() {
     setSession({ status: 'loading' })
@@ -95,7 +97,7 @@ export default function App() {
         if (path === '/trips/new') return <NewTrip />
         const id = Number(trip![1])
         if (trip![2] === '/people') return <PeoplePage key={id} id={id} user={session.user} />
-        return trip![2] ? <EditTrip key={id} id={id} user={session.user} /> : <TripPage key={id} id={id} user={session.user} />
+        return trip![2] ? <EditTrip key={id} id={id} user={session.user} /> : <TripPage key={id} id={id} user={session.user} changes={changes.filter((c) => c.trip_id === id)} onDismiss={dismiss} />
       }
       if (session.status === 'error') {
         return (
@@ -137,8 +139,10 @@ export default function App() {
         </nav>
       </header>
       {logoutError && <p className="banner" role="alert">You're still logged in. {logoutError}</p>}
+      {(path === '/' || path === '/trips') && <ChangeBanner changes={changes} onDismiss={dismiss} linkTrips />}
       {/* A different user means different data, so start the page over. */}
       <Fragment key={session.status === 'in' ? session.user.id : 'out'}>{page()}</Fragment>
+      <ChangeToast changes={toast} onClose={closeToast} />
       <footer className="foot">
         <a href={REPO_URL}>View the source on GitHub</a>
       </footer>

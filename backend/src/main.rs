@@ -9,6 +9,7 @@ use tower_http::{
 };
 
 mod auth;
+mod changes;
 #[cfg(debug_assertions)]
 mod dev;
 mod error;
@@ -86,6 +87,7 @@ fn router(
         .nest("/auth", auth::routes().merge(google::routes()))
         .nest("/trips", trips::routes())
         .nest("/invites", invites::routes())
+        .nest("/changes", changes::routes())
         .nest("/places", places::routes())
         .fallback(|| async { AppError::Client(StatusCode::NOT_FOUND, "Not found.") });
 

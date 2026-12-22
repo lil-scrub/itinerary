@@ -98,6 +98,22 @@ export const renamePerson = (trip: number, person: number, name: string) =>
   request<void>('PUT', `/trips/${trip}/people/${person}`, { name })
 export const removePerson = (trip: number, person: number) => request<void>('DELETE', `/trips/${trip}/people/${person}`)
 
+/** Someone else moved a stop this person is going to. The old values are what they last knew. */
+export type Change = {
+  id: number
+  trip_id: number
+  trip_name: string
+  stop_id: number
+  title: string
+  old_day: string
+  old_start_time: string | null
+  day: string
+  start_time: string | null
+  changed_by: string | null
+}
+export const listChanges = () => request<Change[]>('GET', '/changes')
+export const markChangesSeen = (ids: number[]) => request<void>('POST', '/changes/seen', { ids })
+
 export const createInvite = (trip: number) => request<void>('POST', `/trips/${trip}/invite`)
 export const cancelInvite = (trip: number) => request<void>('DELETE', `/trips/${trip}/invite`)
 export const getInvite = (token: string) => request<Invite>('GET', `/invites/${token}`)

@@ -48,6 +48,16 @@ a { color: var(--sign); text-underline-offset: 0.2em; }
 .bar nav { display: flex; align-items: center; gap: 1.25rem; white-space: nowrap; }
 .wordmark { color: var(--sign); font-size: 1.35rem; font-weight: 800; letter-spacing: -0.02em; text-decoration: none; }
 .banner { padding: 0.75rem var(--gutter); background: #fdebe8; color: var(--error); }
+/* Time changes */
+.changes { display: flex; align-items: center; justify-content: space-between; gap: 1rem 1.5rem; padding: 0.75rem max(1.25rem, calc((100% - 48rem) / 2 + 1.25rem)); background: #fff1c4; }
+.changes li { padding: 0.2rem 0; overflow-wrap: anywhere; }
+.changes .text-button { flex: none; font-weight: 700; }
+.changed { display: inline-grid; place-items: center; width: 1.3rem; height: 1.3rem; padding-top: 0.1rem; border-radius: 50%; background: var(--route); color: var(--ink); font-size: 0.95rem; font-weight: 800; line-height: 1; }
+.toast-area { position: fixed; inset: auto 1rem 1rem; z-index: 3; display: grid; justify-items: center; pointer-events: none; }
+.toast { display: flex; align-items: center; gap: 1.25rem; max-width: 34rem; padding: 0.9rem 1.2rem 0.8rem; border-radius: 10px; background: var(--ink); color: #fff; box-shadow: 0 6px 24px rgb(0 0 0 / 0.25); overflow-wrap: anywhere; pointer-events: auto; }
+.toast a, .toast .text-button { color: var(--route); }
+.toast .text-button { flex: none; }
+.toast :focus-visible { outline-color: #fff; }
 .foot { padding: 1.5rem var(--gutter); font-size: 0.9rem; }
 .foot a { color: var(--muted); }
 

@@ -12,6 +12,7 @@ use sqlx::{PgConnection, PgPool};
 
 use crate::{
     auth::{random_token, User},
+    changes,
     error::AppError,
     places, AppState,
 };
@@ -294,6 +295,13 @@ async fn update_stop(
     let input = input.stop.cleaned()?;
     let mut tx = state.db.begin().await?;
     check_day(&mut tx, trip, input.day).await?;
+    let before: Option<(NaiveDate, Option<NaiveTime>)> = sqlx::query_as(
+        "SELECT day, start_time FROM stops WHERE id = $1 AND trip_id = $2 FOR UPDATE",
+    )
+    .bind(stop)
+    .bind(trip)
+    .fetch_optional(&mut *tx)
+    .await?;
     let updated = sqlx::query(
         "UPDATE stops SET day = $4, start_time = $5, title = $6, address = $7, notes = $8,
                 link = $9, duration_minutes = $10, google_place_id = $11, version = version + 1
@@ -331,6 +339,9 @@ async fn update_stop(
         });
     }
     set_people(&mut tx, trip, stop, input.people).await?;
+    if let Some(before) = before.filter(|b| *b != (input.day, input.start_time)) {
+        changes::record(&mut tx, stop, user.id, before).await?;
+    }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -699,7 +710,7 @@ fn invalid(message: &'static str) -> AppError {
     AppError::Client(StatusCode::UNPROCESSABLE_ENTITY, message)
 }
 
-fn hours_minutes<S: Serializer>(time: &Option<NaiveTime>, s: S) -> Result<S::Ok, S::Error> {
+pub fn hours_minutes<S: Serializer>(time: &Option<NaiveTime>, s: S) -> Result<S::Ok, S::Error> {
     match time {
         Some(t) => s.serialize_some(&t.format("%H:%M").to_string()),
         None => s.serialize_none(),
