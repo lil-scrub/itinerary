@@ -7,6 +7,8 @@ export type Trip = {
   start_date: string
   end_date: string
   role: 'owner' | 'member'
+  /** Only the owner gets this. Null means there's no working link. */
+  invite_token: string | null
 }
 export type TripInput = Pick<Trip, 'name' | 'destination' | 'start_date' | 'end_date'>
 
@@ -27,6 +29,9 @@ export type Stop = {
 export type Person = { id: number; name: string; user_id: number | null }
 export type StopInput = Pick<Stop, 'day' | 'start_time' | 'title' | 'address' | 'notes' | 'link' | 'people'>
 export type TripDetail = Trip & { people: Person[]; stops: Stop[] }
+
+export type Invite = Pick<Trip, 'name' | 'destination' | 'start_date' | 'end_date'> & { owner: string }
+export type InviteChoices = { joined_trip: number | null; unclaimed: Person[] }
 
 /** Fired when the session has ended while someone was using the app. */
 export const SIGNED_OUT = 'app:signed-out'
@@ -83,6 +88,13 @@ export const addPerson = (trip: number, name: string) => request<void>('POST', `
 export const renamePerson = (trip: number, person: number, name: string) =>
   request<void>('PUT', `/trips/${trip}/people/${person}`, { name })
 export const removePerson = (trip: number, person: number) => request<void>('DELETE', `/trips/${trip}/people/${person}`)
+
+export const createInvite = (trip: number) => request<void>('POST', `/trips/${trip}/invite`)
+export const cancelInvite = (trip: number) => request<void>('DELETE', `/trips/${trip}/invite`)
+export const getInvite = (token: string) => request<Invite>('GET', `/invites/${token}`)
+export const inviteChoices = (token: string) => request<InviteChoices>('GET', `/invites/${token}/people`)
+export const joinTrip = (token: string, who: { traveler_id: number } | { name: string }) =>
+  request<{ trip_id: number }>('POST', `/invites/${token}/join`, who)
 
 // Local development only. These routes don't exist in production.
 export const devAccounts = () => request<User[]>('GET', '/dev/accounts')

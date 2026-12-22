@@ -19,8 +19,8 @@ export function NewTrip() {
   )
 }
 
-export function EditTrip({ id }: { id: number }) {
-  const [trip, setTrip] = useState<api.Trip>()
+export function EditTrip({ id, user }: { id: number; user: api.User }) {
+  const [trip, setTrip] = useState<api.TripDetail>()
   const [error, setError] = useState('')
   useEffect(() => {
     api.getTrip(id).then(setTrip, (e: Error) => setError(e.message))
@@ -33,6 +33,17 @@ export function EditTrip({ id }: { id: number }) {
     if (!window.confirm(`Delete "${trip?.name}" and all its stops? This can't be undone.`)) return
     try {
       await api.deleteTrip(id)
+      navigate('/trips', { replace: true })
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  async function leave() {
+    const me = trip?.people.find((p) => p.user_id === user.id)
+    if (!me || !window.confirm(`Leave "${trip?.name}"? You'll come off its stops and need a new invite to get back in.`)) return
+    try {
+      await api.removePerson(id, me.id)
       navigate('/trips', { replace: true })
     } catch (e) {
       setError((e as Error).message)
@@ -56,6 +67,11 @@ export function EditTrip({ id }: { id: number }) {
       )}
       {error && <p className="error" role="alert">{error}</p>}
       {!trip && error && <Link className="button" href="/trips">Go to your trips</Link>}
+      {trip?.role === 'member' && (
+        <p className="danger">
+          <button className="text-button" onClick={leave}>Leave this trip</button>
+        </p>
+      )}
       {trip?.role === 'owner' && (
         <p className="danger">
           <button className="text-button" onClick={remove}>Delete this trip</button>

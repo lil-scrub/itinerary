@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import * as api from './api'
+import InviteLink from './InviteLink'
 import { Link } from './router'
 
 export default function PeoplePage({ id, user }: { id: number; user: api.User }) {
@@ -42,7 +43,11 @@ export default function PeoplePage({ id, user }: { id: number; user: api.User })
   }
 
   function remove(person: api.Person) {
-    if (window.confirm(`Remove ${person.name} from this trip? They'll be taken off any stops they're on.`)) {
+    const joined = person.user_id !== null
+    const effect = joined
+      ? "They'll lose access and come off any stops they're on. The invite link will stop working too, so they can't rejoin with it."
+      : "They'll be taken off any stops they're on."
+    if (window.confirm(`Remove ${person.name} from this trip? ${effect}`)) {
       run(() => api.removePerson(id, person.id))
     }
   }
@@ -50,12 +55,12 @@ export default function PeoplePage({ id, user }: { id: number; user: api.User })
   return (
     <main className="narrow" aria-busy={!trip && !error}>
       <h1>Who's going</h1>
-      <p>Add everyone on the trip, then pick who's going to each stop. They don't need an account.</p>
+      <p>Add everyone on the trip, then pick who's going to each stop. They only need an account if they want to open the plan themselves.</p>
       {trip && (
         <ul className="people">
           {trip.people.map((p) => (
             <li key={p.id}>
-              <PersonRow person={p} you={p.user_id === user.id} busy={busy} onRename={rename} onRemove={remove} />
+              <PersonRow person={p} you={p.user_id === user.id} canRemove={p.user_id === null || trip.role === 'owner'} busy={busy} onRename={rename} onRemove={remove} />
             </li>
           ))}
         </ul>
@@ -70,6 +75,7 @@ export default function PeoplePage({ id, user }: { id: number; user: api.User })
           <button className="button" disabled={busy}>Add</button>
         </form>
       )}
+      {trip?.role === 'owner' && <InviteLink trip={trip} busy={busy} run={run} />}
       <p><Link href={trip ? `/trips/${id}` : '/trips'}>{trip ? 'Back to the plan' : 'Go to your trips'}</Link></p>
     </main>
   )
@@ -78,12 +84,13 @@ export default function PeoplePage({ id, user }: { id: number; user: api.User })
 type RowProps = {
   person: api.Person
   you: boolean
+  canRemove: boolean
   busy: boolean
   onRename: (e: FormEvent<HTMLFormElement>, person: api.Person) => void
   onRemove: (person: api.Person) => void
 }
 
-function PersonRow({ person, you, busy, onRename, onRemove }: RowProps) {
+function PersonRow({ person, you, canRemove, busy, onRename, onRemove }: RowProps) {
   const [name, setName] = useState(person.name)
   const changed = name.trim() !== '' && name.trim() !== person.name
   return (
@@ -94,12 +101,13 @@ function PersonRow({ person, you, busy, onRename, onRemove }: RowProps) {
       ) : you ? (
         <span>You</span>
       ) : (
-        person.user_id === null && (
+        canRemove && (
           <button type="button" className="text-button delete" disabled={busy} onClick={() => onRemove(person)} aria-label={`Remove ${person.name}`}>
             Remove
           </button>
         )
       )}
+      {person.user_id !== null && !you && <small>Joined with their own account</small>}
     </form>
   )
 }

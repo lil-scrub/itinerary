@@ -13,6 +13,7 @@ mod auth;
 mod dev;
 mod error;
 mod google;
+mod invites;
 #[cfg(test)]
 mod tests;
 mod trips;
@@ -78,6 +79,7 @@ fn router(
         .route("/health", get(health))
         .nest("/auth", auth::routes().merge(google::routes()))
         .nest("/trips", trips::routes())
+        .nest("/invites", invites::routes())
         .fallback(|| async { AppError::Client(StatusCode::NOT_FOUND, "Not found.") });
 
     #[cfg(debug_assertions)]

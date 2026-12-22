@@ -23,9 +23,6 @@ export default function Landing({ signedIn }: { signedIn: boolean }) {
           ) : (
             <Link className="button" href="/signup">Create an account</Link>
           )}
-          <p className="status">
-            Still being built: you can plan your own trips today, and inviting people is next.
-          </p>
         </div>
 
         <figure className="day">
@@ -49,7 +46,7 @@ export default function Landing({ signedIn }: { signedIn: boolean }) {
       </section>
 
       <section className="how" aria-labelledby="how">
-        <h2 id="how">How it will work</h2>
+        <h2 id="how">How it works</h2>
         <ol>
           <li>
             <h3>Start a trip</h3>

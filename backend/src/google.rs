@@ -3,7 +3,6 @@
 use std::time::Duration;
 
 use anyhow::{bail, Context};
-use argon2::password_hash::rand_core::{OsRng, RngCore};
 use axum::{
     extract::{Query, State},
     http::StatusCode,
@@ -20,7 +19,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 use crate::{
-    auth::{normalize_email, start_session},
+    auth::{normalize_email, random_token, start_session},
     error::AppError,
     AppState,
 };
@@ -250,10 +249,4 @@ fn configured(state: &AppState) -> Result<&Google, AppError> {
         StatusCode::NOT_FOUND,
         "Google sign-in isn't set up.",
     ))
-}
-
-fn random_token() -> String {
-    let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
-    hex::encode(bytes)
 }

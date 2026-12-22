@@ -648,3 +648,138 @@ async fn seed_data_loads_and_can_be_rerun(db: PgPool) {
     .unwrap();
     assert_eq!(empty, 0);
 }
+
+#[sqlx::test]
+async fn invite_link_lets_people_join_until_cancelled(db: PgPool) {
+    let app = app(db);
+    let (ana, trip) = owner_with_trip(&app).await;
+    let people = format!("{trip}/people");
+    let invite = format!("{trip}/invite");
+    for name in ["Ben", "Grandad"] {
+        call(&app, "POST", &people, Some(&ana), json!({ "name": name })).await;
+    }
+    assert_eq!(get(&app, &trip, &ana).await["invite_token"], Value::Null);
+    let res = call(&app, "POST", &invite, Some(&ana), Value::Null).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let detail = get(&app, &trip, &ana).await;
+    let token = detail["invite_token"].as_str().unwrap();
+    assert_eq!(token.len(), 64);
+    let link = format!("/api/invites/{token}");
+    let join = format!("{link}/join");
+
+    // Signed out: the trip and its owner, but nobody else's name and no way in.
+    let shown = json_body(call(&app, "GET", &link, None, Value::Null).await).await;
+    assert_eq!(
+        (&shown["name"], &shown["owner"]),
+        (&json!("Lisbon"), &json!("Ana"))
+    );
+    assert!(!shown.to_string().contains("Grandad"));
+    for (method, path) in [("GET", format!("{link}/people")), ("POST", join.clone())] {
+        let res = call(&app, method, &path, None, json!({ "name": "X" })).await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    // Ben joins as the Ben already on the list.
+    let ben = session(&sign_up(&app, "ben@example.com").await);
+    let choices = get(&app, &format!("{link}/people"), &ben).await;
+    assert_eq!(choices["joined_trip"], Value::Null);
+    let ben_id = choices["unclaimed"][0]["id"].clone();
+    let claim = json!({ "traveler_id": ben_id });
+    let res = call(&app, "POST", &join, Some(&ben), claim.clone()).await;
+    assert_eq!(
+        format!("/api/trips/{}", json_body(res).await["trip_id"]),
+        trip
+    );
+    let detail = get(&app, &trip, &ben).await;
+    assert_eq!(detail["role"], "member");
+    assert_eq!(
+        detail["invite_token"],
+        Value::Null,
+        "members don't see the link"
+    );
+    assert_eq!(detail["people"].as_array().unwrap().len(), 3);
+    // Joining twice changes nothing.
+    let res = call(&app, "POST", &join, Some(&ben), json!({ "name": "Ben 2" })).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        get(&app, &trip, &ben).await["people"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
+    // Cat can't take Ben's place or a used name, and a failed try doesn't let her in.
+    let cat = session(&sign_up(&app, "cat@example.com").await);
+    for body in [claim, json!({ "name": "GRANDAD" })] {
+        let res = call(&app, "POST", &join, Some(&cat), body).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+    }
+    let res = call(&app, "GET", &trip, Some(&cat), Value::Null).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // Only the owner manages the link. A new one replaces the old, and cancelling ends it.
+    for method in ["POST", "DELETE"] {
+        let res = call(&app, method, &invite, Some(&ben), Value::Null).await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    }
+    call(&app, "POST", &invite, Some(&ana), Value::Null).await;
+    let res = call(&app, "POST", &join, Some(&cat), json!({ "name": "Cat" })).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let new = get(&app, &trip, &ana).await["invite_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(&app, "DELETE", &invite, Some(&ana), Value::Null).await;
+    let res = call(
+        &app,
+        "GET",
+        &format!("/api/invites/{new}"),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn removing_a_member_ends_their_access(db: PgPool) {
+    let app = app(db);
+    let (ana, trip) = owner_with_trip(&app).await;
+    let invite = format!("{trip}/invite");
+    call(&app, "POST", &invite, Some(&ana), Value::Null).await;
+    let token = get(&app, &trip, &ana).await["invite_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let join = format!("/api/invites/{token}/join");
+    let ben = session(&sign_up(&app, "ben@example.com").await);
+    let cat = session(&sign_up(&app, "cat@example.com").await);
+    call(&app, "POST", &join, Some(&ben), json!({ "name": "Ben" })).await;
+    call(&app, "POST", &join, Some(&cat), json!({ "name": "Cat" })).await;
+
+    let detail = get(&app, &trip, &ana).await;
+    let person = |i: usize| format!("{trip}/people/{}", detail["people"][i]["id"]);
+    let (owner, ben_row, cat_row) = (person(0), person(1), person(2));
+    for (path, who, status) in [
+        (&ben_row, &cat, StatusCode::FORBIDDEN),
+        (&owner, &cat, StatusCode::FORBIDDEN),
+        (&owner, &ana, StatusCode::CONFLICT),
+        // Cat leaves on her own, which keeps the link working for others.
+        (&cat_row, &cat, StatusCode::NO_CONTENT),
+    ] {
+        let res = call(&app, "DELETE", path, Some(who), Value::Null).await;
+        assert_eq!(res.status(), status, "{path}");
+    }
+    assert_eq!(get(&app, &trip, &ana).await["invite_token"], token);
+
+    let res = call(&app, "DELETE", &ben_row, Some(&ana), Value::Null).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    for who in [&ben, &cat] {
+        let res = call(&app, "GET", &trip, Some(who), Value::Null).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+    // Ben still has the old link, and it no longer lets him back in.
+    let res = call(&app, "POST", &join, Some(&ben), json!({ "name": "Ben" })).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}

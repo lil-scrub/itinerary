@@ -11,8 +11,7 @@ type Props = {
   userId: number
   /** Who a new stop starts out being for; null means everyone. */
   startWith?: number[] | null
-  /** Reloads the trip and returns it. */
-  reload: () => Promise<api.TripDetail>
+  reload: () => Promise<unknown>
   onClose: () => void
 }
 
@@ -33,7 +32,8 @@ export default function StopForm({ tripId, days, day, stop, people, userId, star
       setError((err as Error).message)
       if (err instanceof api.ApiError && err.status === 409) {
         // Someone else saved first. Saving again replaces their version on purpose.
-        const latest = await reload().catch(() => null)
+        // Read it here without refreshing the page, which could move this form and lose the text.
+        const latest = await api.getTrip(tripId).catch(() => null)
         const theirs = latest?.stops.find((s) => s.id === stop?.id)
         if (theirs) setVersion(theirs.version)
       }

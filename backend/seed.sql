@@ -54,6 +54,8 @@ BEGIN
     -- Happening now: today is day 2, when the group splits up and meets again for the show.
     t := pg_temp.add_trip('Lisbon with the family', 'Portugal', -1, 4,
         ARRAY['Sam', 'Priya', 'Theo'], ARRAY['Mum', 'Ben', 'Grandad']);
+    -- http://localhost:5173/join/demo-lisbon
+    UPDATE trips SET invite_token = 'demo-lisbon' WHERE id = t;
     PERFORM pg_temp.add_stop(t, 1, '15:00', 'Check in at the hotel', NULL, 'Sam', 'Rua Augusta, Lisboa');
     PERFORM pg_temp.add_stop(t, 1, '19:30', 'Dinner nearby', NULL, 'Priya');
     PERFORM pg_temp.add_stop(t, 2, '09:30', 'Pastéis de Belém', NULL, 'Sam', 'Rua de Belém 84, Lisboa', 'Go early, the line gets long', 'https://pasteisdebelem.pt/');

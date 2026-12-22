@@ -1,6 +1,7 @@
 import { Fragment, lazy, Suspense, useEffect, useState } from 'react'
 import * as api from './api'
 import AuthPage from './AuthPage'
+import JoinPage, { pendingInvite } from './JoinPage'
 import Landing from './Landing'
 import PeoplePage from './PeoplePage'
 import { Link, navigate, usePath } from './router'
@@ -45,18 +46,20 @@ export default function App() {
   }, [])
 
   // Signed-in people skip the forms; signed-out people can't open trips.
+  // Google sign-in always comes back to /trips, so a waiting invite is picked up there too.
   const trip = path.match(/^\/trips\/(\d+)(\/edit|\/people)?$/)
+  const invite = path.match(/^\/join\/([\w-]+)$/)
   const isPrivate = path === '/trips' || path === '/trips/new' || trip !== null
   const isForm = path === '/login' || path === '/signup'
   const redirect =
-    session.status === 'in' && isForm ? '/trips' : session.status === 'out' && isPrivate ? '/login' : null
+    session.status === 'in' && (isForm || path === '/trips') ? (pendingInvite() ?? '/trips') : session.status === 'out' && isPrivate ? '/login' : null
   useEffect(() => {
-    if (redirect) navigate(redirect, { replace: true })
-  }, [redirect])
+    if (redirect && redirect !== path) navigate(redirect, { replace: true })
+  }, [redirect, path])
 
   useEffect(() => {
     // Trip pages set their own title once the trip loads.
-    document.title = TITLES[path] ?? (path.startsWith('/trips/') ? 'Itinerary' : 'Page not found · Itinerary')
+    document.title = TITLES[path] ?? (/^\/(trips|join)\//.test(path) ? 'Itinerary' : 'Page not found · Itinerary')
   }, [path])
 
   async function logOut() {
@@ -71,7 +74,7 @@ export default function App() {
   }
 
   function page() {
-    if (redirect) return null
+    if (redirect && redirect !== path) return null
     if (path === '/') return <Landing signedIn={session.status === 'in'} />
     if (isForm) {
       return (
@@ -82,13 +85,17 @@ export default function App() {
         />
       )
     }
+    if (invite && session.status !== 'loading') {
+      return <JoinPage key={invite[1]} token={invite[1]} user={session.status === 'in' ? session.user : null} />
+    }
+    if (invite) return <main className="narrow" aria-busy="true" />
     if (isPrivate) {
       if (session.status === 'in') {
         if (path === '/trips') return <Trips user={session.user} />
         if (path === '/trips/new') return <NewTrip />
         const id = Number(trip![1])
         if (trip![2] === '/people') return <PeoplePage key={id} id={id} user={session.user} />
-        return trip![2] ? <EditTrip key={id} id={id} /> : <TripPage key={id} id={id} user={session.user} />
+        return trip![2] ? <EditTrip key={id} id={id} user={session.user} /> : <TripPage key={id} id={id} user={session.user} />
       }
       if (session.status === 'error') {
         return (

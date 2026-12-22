@@ -5,6 +5,9 @@ import { names, toBlocks } from './people'
 import { Link } from './router'
 import StopForm from './StopForm'
 
+/** How often to pick up other people's changes while the page is visible. */
+const REFRESH_MS = 5000
+
 type Open = { adding: string } | { editing: number } | null
 
 export default function TripPage({ id, user }: { id: number; user: api.User }) {
@@ -13,6 +16,8 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
   const [open, setOpen] = useState<Open>(null)
   /** Whose plan to show; null is the whole group. */
   const [person, setPerson] = useState<number | null>(null)
+
+  const formOpen = open !== null
 
   const reload = useCallback(async () => {
     try {
@@ -27,13 +32,19 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
   }, [id])
 
   useEffect(() => {
-    const load = () => void reload().catch(() => {})
-    // Coming back to the tab picks up other people's changes.
-    const onVisible = () => document.visibilityState === 'visible' && load()
+    // Not while a form is open: if its stop were moved or deleted, the typed text would go with it.
+    if (formOpen) return
+    const load = () => {
+      if (document.visibilityState === 'visible') reload().catch(() => {})
+    }
     load()
-    document.addEventListener('visibilitychange', onVisible)
-    return () => document.removeEventListener('visibilitychange', onVisible)
-  }, [reload])
+    const timer = setInterval(load, REFRESH_MS)
+    document.addEventListener('visibilitychange', load)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', load)
+    }
+  }, [reload, formOpen])
 
   useEffect(() => {
     if (trip) document.title = `${trip.name} · Itinerary`
@@ -129,7 +140,7 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
           {dateRange(trip.start_date, trip.end_date)}
         </p>
         <div className="actions">
-          <Link href={`/trips/${id}/people`}>{isGroup ? `Who's going (${people.length})` : 'Add people'}</Link>
+          <Link href={`/trips/${id}/people`}>{isGroup ? `Who's going (${people.length})` : 'Add or invite people'}</Link>
           <Link href={`/trips/${id}/edit`}>Edit trip</Link>
         </div>
       </div>

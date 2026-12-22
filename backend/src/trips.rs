@@ -9,7 +9,11 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize, Serializer};
 use sqlx::{PgConnection, PgPool};
 
-use crate::{auth::User, error::AppError, AppState};
+use crate::{
+    auth::{random_token, User},
+    error::AppError,
+    AppState,
+};
 
 const MAX_DAYS: i64 = 90;
 const MAX_PEOPLE: i64 = 50;
@@ -18,6 +22,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list).post(create))
         .route("/{trip}", get(show).put(update).delete(remove))
+        .route("/{trip}/invite", post(create_invite).delete(cancel_invite))
         .route("/{trip}/people", post(add_person))
         .route(
             "/{trip}/people/{person}",
@@ -35,6 +40,8 @@ struct Trip {
     start_date: NaiveDate,
     end_date: NaiveDate,
     role: String,
+    /// Only filled in for the owner.
+    invite_token: Option<String>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -55,14 +62,14 @@ struct Stop {
 }
 
 #[derive(Serialize, sqlx::FromRow)]
-struct Traveler {
-    id: i64,
-    name: String,
-    user_id: Option<i64>,
+pub struct Traveler {
+    pub id: i64,
+    pub name: String,
+    pub user_id: Option<i64>,
 }
 
 #[derive(Deserialize)]
-struct TravelerInput {
+pub struct TravelerInput {
     name: String,
 }
 
@@ -108,7 +115,8 @@ struct StopUpdate {
 
 async fn list(user: User, State(state): State<AppState>) -> Result<Json<Vec<Trip>>, AppError> {
     let trips = sqlx::query_as(
-        "SELECT t.id, t.name, t.destination, t.start_date, t.end_date, m.role
+        "SELECT t.id, t.name, t.destination, t.start_date, t.end_date, m.role,
+                CASE WHEN m.role = 'owner' THEN t.invite_token END AS invite_token
          FROM trips t JOIN trip_members m ON m.trip_id = t.id
          WHERE m.user_id = $1 ORDER BY t.start_date, t.id",
     )
@@ -392,24 +400,84 @@ async fn remove_person(
     State(state): State<AppState>,
     Path((trip, person)): Path<(i64, i64)>,
 ) -> Result<StatusCode, AppError> {
-    find_trip(&state.db, trip, user.id).await?;
-    let has_account: Option<bool> = sqlx::query_scalar(
-        "SELECT user_id IS NOT NULL FROM travelers WHERE id = $1 AND trip_id = $2",
+    let role = find_trip(&state.db, trip, user.id).await?.role;
+    let mut tx = state.db.begin().await?;
+    let account: Option<Option<i64>> = sqlx::query_scalar(
+        "SELECT user_id FROM travelers WHERE id = $1 AND trip_id = $2 FOR UPDATE",
     )
     .bind(person)
     .bind(trip)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
-    if has_account == Some(true) {
-        return Err(AppError::Client(
-            StatusCode::CONFLICT,
-            "People who have joined with an account can't be removed here.",
-        ));
+    if let Some(Some(account)) = account {
+        let is_self = account == user.id;
+        if role == "owner" && is_self {
+            return Err(AppError::Client(
+                StatusCode::CONFLICT,
+                "You own this trip, so you can't leave it. You can delete it instead.",
+            ));
+        }
+        if role != "owner" && !is_self {
+            return Err(AppError::Client(
+                StatusCode::FORBIDDEN,
+                "Only the trip's owner can remove someone who has joined.",
+            ));
+        }
+        sqlx::query("DELETE FROM trip_members WHERE trip_id = $1 AND user_id = $2")
+            .bind(trip)
+            .bind(account)
+            .execute(&mut *tx)
+            .await?;
+        if !is_self {
+            // They have the invite link too, so it has to stop working or they could rejoin.
+            sqlx::query("UPDATE trips SET invite_token = NULL WHERE id = $1")
+                .bind(trip)
+                .execute(&mut *tx)
+                .await?;
+        }
     }
-    sqlx::query("DELETE FROM travelers WHERE id = $1 AND trip_id = $2 AND user_id IS NULL")
+    sqlx::query("DELETE FROM travelers WHERE id = $1 AND trip_id = $2")
         .bind(person)
         .bind(trip)
-        .execute(&state.db)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Makes a link, replacing any earlier one.
+async fn create_invite(
+    user: User,
+    State(state): State<AppState>,
+    Path(trip): Path<i64>,
+) -> Result<StatusCode, AppError> {
+    set_invite(&state.db, trip, user.id, Some(random_token())).await
+}
+
+async fn cancel_invite(
+    user: User,
+    State(state): State<AppState>,
+    Path(trip): Path<i64>,
+) -> Result<StatusCode, AppError> {
+    set_invite(&state.db, trip, user.id, None).await
+}
+
+async fn set_invite(
+    db: &PgPool,
+    trip: i64,
+    user: i64,
+    token: Option<String>,
+) -> Result<StatusCode, AppError> {
+    if find_trip(db, trip, user).await?.role != "owner" {
+        return Err(AppError::Client(
+            StatusCode::FORBIDDEN,
+            "Only the trip's owner can manage the invite link.",
+        ));
+    }
+    sqlx::query("UPDATE trips SET invite_token = $2 WHERE id = $1")
+        .bind(trip)
+        .bind(token)
+        .execute(db)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -456,7 +524,8 @@ async fn set_people(
 /// Every trip route goes through this. Non-members get the same 404 as a missing trip.
 async fn find_trip(db: &PgPool, trip: i64, user: i64) -> Result<Trip, AppError> {
     sqlx::query_as(
-        "SELECT t.id, t.name, t.destination, t.start_date, t.end_date, m.role
+        "SELECT t.id, t.name, t.destination, t.start_date, t.end_date, m.role,
+                CASE WHEN m.role = 'owner' THEN t.invite_token END AS invite_token
          FROM trips t JOIN trip_members m ON m.trip_id = t.id
          WHERE t.id = $1 AND m.user_id = $2",
     )
@@ -512,7 +581,7 @@ impl TripInput {
 }
 
 impl TravelerInput {
-    fn cleaned(&self) -> Result<String, AppError> {
+    pub fn cleaned(&self) -> Result<String, AppError> {
         let name = text(&self.name, 60, "Keep the name under 60 characters.")?;
         if name.is_empty() {
             return Err(invalid("Enter a name."));
@@ -521,7 +590,7 @@ impl TravelerInput {
     }
 }
 
-fn name_taken() -> AppError {
+pub fn name_taken() -> AppError {
     AppError::Client(
         StatusCode::CONFLICT,
         "Someone on this trip already has that name. Add an initial or nickname.",

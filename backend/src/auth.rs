@@ -178,9 +178,7 @@ pub async fn start_session(
         .execute(&state.db)
         .await?;
 
-    let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
-    let token = hex::encode(bytes);
+    let token = random_token();
     sqlx::query(
         "INSERT INTO sessions (token_hash, user_id, expires_at)
          VALUES ($1, $2, now() + make_interval(days => $3))",
@@ -281,4 +279,11 @@ impl Attempts {
         }
         Ok(())
     }
+}
+
+/// 256 random bits, for anything where knowing the value grants access.
+pub fn random_token() -> String {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
 }
