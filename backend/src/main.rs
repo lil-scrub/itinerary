@@ -9,6 +9,8 @@ use tower_http::{
 };
 
 mod auth;
+#[cfg(debug_assertions)]
+mod dev;
 mod error;
 mod google;
 #[cfg(test)]
@@ -51,7 +53,11 @@ async fn main() -> anyhow::Result<()> {
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(3000);
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let host = [0, 0, 0, 0];
+    // Passwordless switching must not be reachable from the rest of the network.
+    #[cfg(debug_assertions)]
+    let host = if dev::enabled() { [127, 0, 0, 1] } else { host };
+    let addr = SocketAddr::from((host, port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("listening on {addr}");
     axum::serve(listener, app).await?;
@@ -73,6 +79,13 @@ fn router(
         .nest("/auth", auth::routes().merge(google::routes()))
         .nest("/trips", trips::routes())
         .fallback(|| async { AppError::Client(StatusCode::NOT_FOUND, "Not found.") });
+
+    #[cfg(debug_assertions)]
+    let api = if dev::enabled() {
+        api.nest("/dev", dev::routes())
+    } else {
+        api
+    };
 
     Router::new()
         .nest("/api", api)

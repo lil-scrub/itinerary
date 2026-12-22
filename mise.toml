@@ -7,6 +7,7 @@ DATABASE_URL = "postgres://app:app@localhost:5602/app"
 RUST_LOG = "info,tower_http=debug"
 PUBLIC_URL = "http://localhost:5173"
 _.file = ".env" # optional and gitignored: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
+DEV_LOGIN = "true" # account switcher; release builds ignore it
 COOKIE_SECURE = "false" # local dev is plain http
 
 [tasks.install]
@@ -24,6 +25,11 @@ run = "docker compose down"
 [tasks."db:reset"]
 description = "Delete local Postgres data and start fresh"
 run = ["docker compose down -v", "docker compose up -d --wait db"]
+
+[tasks."db:seed"]
+description = "Add demo accounts and trips to the local database (run `mise run dev` once first)"
+depends = ["db:up"]
+run = "docker compose exec -T db psql -U app -d app -q -v ON_ERROR_STOP=1 --single-transaction -o /dev/null < backend/seed.sql"
 
 [tasks."dev:api"]
 description = "Run the Rust API on :3000 (migrations run on startup)"

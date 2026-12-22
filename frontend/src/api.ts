@@ -83,3 +83,7 @@ export const addPerson = (trip: number, name: string) => request<void>('POST', `
 export const renamePerson = (trip: number, person: number, name: string) =>
   request<void>('PUT', `/trips/${trip}/people/${person}`, { name })
 export const removePerson = (trip: number, person: number) => request<void>('DELETE', `/trips/${trip}/people/${person}`)
+
+// Local development only. These routes don't exist in production.
+export const devAccounts = () => request<User[]>('GET', '/dev/accounts')
+export const devLogin = (user_id: number) => request<User>('POST', '/dev/login', { user_id })

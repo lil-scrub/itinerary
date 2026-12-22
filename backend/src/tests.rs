@@ -609,3 +609,42 @@ async fn stops_can_be_for_some_people_or_everyone(db: PgPool) {
     let res = call(&app, "PUT", &path, Some(&ana), json!({ "name": "Benji" })).await;
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
 }
+
+#[sqlx::test]
+async fn seed_data_loads_and_can_be_rerun(db: PgPool) {
+    let app = app(db.clone());
+    let (ana, _) = owner_with_trip(&app).await;
+    for _ in 0..2 {
+        // Temporary functions belong to a connection, so use a fresh one each time.
+        let mut conn = db.acquire().await.unwrap().detach();
+        sqlx::raw_sql(include_str!("../seed.sql"))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    let trips: i64 = sqlx::query_scalar("SELECT count(*) FROM trips")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(
+        trips, 5,
+        "four demo trips plus the one that was already there"
+    );
+    assert_eq!(
+        get(&app, "/api/trips", &ana)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    // A misspelled name in the seed would leave a stop with nobody going.
+    let empty: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM stops s WHERE NOT for_everyone
+         AND NOT EXISTS (SELECT 1 FROM stop_travelers WHERE stop_id = s.id)",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(empty, 0);
+}

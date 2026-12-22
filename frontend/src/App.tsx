@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Fragment, lazy, Suspense, useEffect, useState } from 'react'
 import * as api from './api'
 import AuthPage from './AuthPage'
 import Landing from './Landing'
@@ -9,6 +9,9 @@ import TripPage from './TripPage'
 import Trips from './Trips'
 
 const REPO_URL = 'https://github.com/lil-scrub/itinerary'
+
+// Vite replaces DEV with false in production builds, which drops the switcher from the bundle.
+const DevSwitcher = import.meta.env.DEV ? lazy(() => import('./DevSwitcher')) : null
 
 const TITLES: Record<string, string> = {
   '/': 'Itinerary: plan the trip together',
@@ -127,10 +130,22 @@ export default function App() {
         </nav>
       </header>
       {logoutError && <p className="banner" role="alert">You're still logged in. {logoutError}</p>}
-      {page()}
+      {/* A different user means different data, so start the page over. */}
+      <Fragment key={session.status === 'in' ? session.user.id : 'out'}>{page()}</Fragment>
       <footer className="foot">
         <a href={REPO_URL}>View the source on GitHub</a>
       </footer>
+      {DevSwitcher && (
+        <Suspense>
+          <DevSwitcher
+            current={session.status === 'in' ? session.user : undefined}
+            onSwitch={(user) => {
+              setSession({ status: 'in', user })
+              if (path === '/') navigate('/trips')
+            }}
+          />
+        </Suspense>
+      )}
     </>
   )
 }

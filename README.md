@@ -35,6 +35,8 @@ mise run install    # npm deps + crates
 mise run dev        # Postgres, API on :3000, web on http://localhost:5173
 ```
 
+Locally, a bar at the bottom of the page switches between accounts without a password. Production builds leave it out, along with the API behind it.
+
 ## Tasks
 
 | Task | What it does |
@@ -42,6 +44,7 @@ mise run dev        # Postgres, API on :3000, web on http://localhost:5173
 | `mise run dev` | Start Postgres, the API and the web dev server |
 | `mise run check` | clippy, rustfmt and TypeScript checks |
 | `mise run test` | Backend tests against the local Postgres |
+| `mise run db:seed` | Add demo accounts and trips locally, or reset them. Start `dev` once first |
 | `mise run db:reset` | Wipe and restart the local database |
 | `mise run build` | Build the production Docker image locally |
 | `mise run deploy` | Push `main` and watch the deploy workflow |
