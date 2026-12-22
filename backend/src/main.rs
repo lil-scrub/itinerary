@@ -14,6 +14,7 @@ mod dev;
 mod error;
 mod google;
 mod invites;
+mod places;
 #[cfg(test)]
 mod tests;
 mod trips;
@@ -26,6 +27,8 @@ struct AppState {
     attempts: auth::Attempts,
     secure_cookies: bool,
     google: Option<google::Google>,
+    /// For looking up places in Google Maps links.
+    places: places::Places,
 }
 
 #[tokio::main]
@@ -47,8 +50,10 @@ async fn main() -> anyhow::Result<()> {
     let static_dir = std::env::var("STATIC_DIR").unwrap_or_else(|_| "../frontend/dist".into());
     // Secure unless explicitly turned off, which only local http development does.
     let secure_cookies = std::env::var("COOKIE_SECURE").as_deref() != Ok("false");
-    let app = router(db, &static_dir, secure_cookies, google::Google::from_env()?)
-        .layer(TraceLayer::new_for_http());
+    let google = google::Google::from_env()?;
+    let places = places::Places::from_env();
+    let app =
+        router(db, &static_dir, secure_cookies, google, places).layer(TraceLayer::new_for_http());
 
     let port: u16 = std::env::var("PORT")
         .ok()
@@ -70,6 +75,7 @@ fn router(
     static_dir: &str,
     secure_cookies: bool,
     google: Option<google::Google>,
+    places: places::Places,
 ) -> Router {
     // Client-side routes such as /login get index.html with a 200.
     let spa =
@@ -80,6 +86,7 @@ fn router(
         .nest("/auth", auth::routes().merge(google::routes()))
         .nest("/trips", trips::routes())
         .nest("/invites", invites::routes())
+        .nest("/places", places::routes())
         .fallback(|| async { AppError::Client(StatusCode::NOT_FOUND, "Not found.") });
 
     #[cfg(debug_assertions)]
@@ -97,6 +104,7 @@ fn router(
             attempts: auth::Attempts::default(),
             secure_cookies,
             google,
+            places,
         })
 }
 

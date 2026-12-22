@@ -7,12 +7,13 @@ use axum::{
 use chrono::{NaiveDate, NaiveTime};
 use reqwest::Url;
 use serde::{Deserialize, Serialize, Serializer};
+use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool};
 
 use crate::{
     auth::{random_token, User},
     error::AppError,
-    AppState,
+    places, AppState,
 };
 
 const MAX_DAYS: i64 = 90;
@@ -30,6 +31,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/{trip}/stops", post(create_stop))
         .route("/{trip}/stops/{stop}", put(update_stop).delete(remove_stop))
+        .route("/{trip}/stops/{stop}/address", get(google_address))
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -55,6 +57,7 @@ struct Stop {
     address: String,
     notes: String,
     link: String,
+    google_place_id: Option<String>,
     added_by_id: Option<i64>,
     added_by: Option<String>,
     version: i32,
@@ -103,6 +106,7 @@ struct StopInput {
     notes: String,
     #[serde(default)]
     link: String,
+    google_place_id: Option<String>,
     /// Traveler IDs, or null for the whole group.
     people: Option<Vec<i64>>,
 }
@@ -169,7 +173,7 @@ async fn show(
     let trip = find_trip(&state.db, trip, user.id).await?;
     let stops = sqlx::query_as(
         "SELECT s.id, s.day, s.start_time, s.duration_minutes, s.title, s.address, s.notes, s.link,
-                s.created_by AS added_by_id, u.name AS added_by, s.version,
+                s.google_place_id, s.created_by AS added_by_id, u.name AS added_by, s.version,
                 CASE WHEN NOT s.for_everyone THEN ARRAY(
                     SELECT traveler_id FROM stop_travelers WHERE stop_id = s.id ORDER BY 1
                 ) END AS people
@@ -259,8 +263,8 @@ async fn create_stop(
     let mut tx = state.db.begin().await?;
     check_day(&mut tx, trip, input.day).await?;
     let stop: i64 = sqlx::query_scalar(
-        "INSERT INTO stops (trip_id, day, start_time, title, address, notes, link, created_by, duration_minutes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+        "INSERT INTO stops (trip_id, day, start_time, title, address, notes, link, created_by, duration_minutes, google_place_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
     )
     .bind(trip)
     .bind(input.day)
@@ -271,6 +275,7 @@ async fn create_stop(
     .bind(&input.link)
     .bind(user.id)
     .bind(input.duration_minutes)
+    .bind(&input.google_place_id)
     .fetch_one(&mut *tx)
     .await?;
     set_people(&mut tx, trip, stop, input.people).await?;
@@ -291,7 +296,7 @@ async fn update_stop(
     check_day(&mut tx, trip, input.day).await?;
     let updated = sqlx::query(
         "UPDATE stops SET day = $4, start_time = $5, title = $6, address = $7, notes = $8,
-                link = $9, duration_minutes = $10, version = version + 1
+                link = $9, duration_minutes = $10, google_place_id = $11, version = version + 1
          WHERE id = $1 AND trip_id = $2 AND version = $3",
     )
     .bind(stop)
@@ -304,6 +309,7 @@ async fn update_stop(
     .bind(&input.notes)
     .bind(&input.link)
     .bind(input.duration_minutes)
+    .bind(&input.google_place_id)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -342,6 +348,32 @@ async fn remove_stop(
         .execute(&state.db)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Google's address for a stop that has none of its own. Fetched every time, because Google's
+/// terms don't allow storing it.
+async fn google_address(
+    user: User,
+    State(state): State<AppState>,
+    Path((trip, stop)): Path<(i64, i64)>,
+) -> Result<Json<Value>, AppError> {
+    find_trip(&state.db, trip, user.id).await?;
+    let place: Option<String> = sqlx::query_scalar(
+        "SELECT google_place_id FROM stops
+         WHERE id = $1 AND trip_id = $2 AND address = '' AND google_place_id IS NOT NULL",
+    )
+    .bind(stop)
+    .bind(trip)
+    .fetch_optional(&state.db)
+    .await?;
+    let address = match place {
+        Some(id) => state.places.address(&id).await.unwrap_or_else(|e| {
+            tracing::warn!("Google address lookup failed: {e:#}");
+            None
+        }),
+        None => None,
+    };
+    Ok(Json(json!({ "address": address })))
 }
 
 async fn add_person(
@@ -612,6 +644,13 @@ impl StopInput {
             .is_some_and(|m| !(1..=1440).contains(&m))
         {
             return Err(invalid("Durations can be from 1 minute to 24 hours."));
+        }
+        if self
+            .google_place_id
+            .as_deref()
+            .is_some_and(|id| !places::is_id(id))
+        {
+            return Err(invalid("That place didn't import properly. Try again."));
         }
         if self.people.as_ref().is_some_and(Vec::is_empty) {
             return Err(invalid("Pick at least one person."));

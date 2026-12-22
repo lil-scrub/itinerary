@@ -140,6 +140,9 @@ textarea { resize: vertical; }
 .route li > div > * { overflow-wrap: anywhere; }
 .route li > div > a { font-size: 0.95rem; }
 .route .notes { white-space: pre-line; }
+/* The credit's look is set by Google's attribution rules. */
+.google-address { font-size: 0.95rem; }
+.google-credit { margin-left: 0.4rem; color: #5e5e5e; font: 400 0.8rem Roboto, sans-serif; letter-spacing: normal; white-space: nowrap; }
 .route .any { color: var(--muted); font-size: 0.85rem; line-height: 1.2; }
 .route li > .text-button { align-self: start; margin-left: -1.6rem; padding: 0.1rem 0 0.5rem; }
 .route .editing { display: block; }
@@ -149,6 +152,9 @@ textarea { resize: vertical; }
 .stop-form small { color: var(--ink); }
 .route .who, .route .length { color: var(--ink); }
 .route li > div > .clash { color: var(--error); font-weight: 600; }
+.import { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 0.75rem; }
+.import .button:disabled { cursor: default; }
+.stop-form small.error { color: var(--error); font-weight: 600; }
 .duration { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; align-items: center; gap: 0.5rem; margin-top: 0.35rem; }
 .ends { min-height: 1.4em; margin-top: -0.75rem; }
 

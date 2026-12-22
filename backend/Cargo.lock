@@ -1591,6 +1591,7 @@ dependencies = [
  "chrono",
  "hex",
  "http-body-util",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",

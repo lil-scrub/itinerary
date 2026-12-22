@@ -12,7 +12,11 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 
 fn app(db: PgPool) -> Router {
-    crate::router(db, "does-not-exist", true, None)
+    app_with_places(db, crate::places::Places::new(None, String::new()))
+}
+
+fn app_with_places(db: PgPool, places: crate::places::Places) -> Router {
+    crate::router(db, "does-not-exist", true, None, places)
 }
 
 async fn call(
@@ -214,7 +218,8 @@ async fn app_with_google(db: PgPool) -> Router {
         userinfo_url: format!("{base}/userinfo"),
         http: reqwest::Client::new(),
     };
-    crate::router(db, "does-not-exist", true, Some(google))
+    let places = crate::places::Places::new(None, String::new());
+    crate::router(db, "does-not-exist", true, Some(google), places)
 }
 
 /// Goes through the redirect to Google and back, returning the callback response.
@@ -809,4 +814,132 @@ async fn stops_can_have_a_duration(db: PgPool) {
         get(&app, &trip, &ana).await["stops"][0]["duration_minutes"],
         Value::Null
     );
+}
+
+#[sqlx::test]
+async fn places_are_read_from_google_links_when_signed_in(db: PgPool) {
+    let app = app(db);
+    let link = "https://www.google.com/maps/place/Louvre,+Paris/";
+    let body = json!({ "link": link });
+    let res = call(&app, "POST", "/api/places", None, body.clone()).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    let cookie = session(&sign_up(&app, "ana@example.com").await);
+    let res = call(&app, "POST", "/api/places", Some(&cookie), body).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(res).await,
+        json!({ "title": "Louvre", "address": "Paris", "link": link, "google_place_id": null })
+    );
+
+    let body = json!({ "link": "https://example.com" });
+    let res = call(&app, "POST", "/api/places", Some(&cookie), body).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// A stand-in for the Places API that knows one place and insists on the cheap field masks.
+async fn fake_places() -> crate::places::Places {
+    use axum::{
+        extract::Path,
+        http::HeaderMap,
+        routing::{get, post},
+        Json,
+    };
+
+    async fn search(
+        headers: HeaderMap,
+        Json(body): Json<Value>,
+    ) -> Result<Json<Value>, StatusCode> {
+        if headers["x-goog-api-key"] != "key" || headers["x-goog-fieldmask"] != "places.id" {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        Ok(Json(match body["textQuery"].as_str().unwrap() {
+            "teamLab" => json!({ "places": [{ "id": "ChIJ_team-Lab" }] }),
+            "Broken" => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+            // What Google sends when nothing matches.
+            _ => json!({}),
+        }))
+    }
+    async fn details(
+        headers: HeaderMap,
+        Path(id): Path<String>,
+    ) -> Result<Json<Value>, StatusCode> {
+        if id != "ChIJ_team-Lab" {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        match headers["x-goog-fieldmask"].to_str().unwrap() {
+            "location" => Ok(Json(
+                json!({ "location": { "latitude": 35.6491, "longitude": 139.7898 } }),
+            )),
+            "formattedAddress" => Ok(Json(json!({ "formattedAddress": "6-1-16 Toyosu, Tokyo" }))),
+            _ => Err(StatusCode::BAD_REQUEST),
+        }
+    }
+    let fake = Router::new()
+        .route("/places:searchText", post(search))
+        .route("/places/{id}", get(details));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+    crate::places::Places::new(Some("key".into()), url)
+}
+
+#[sqlx::test]
+async fn google_addresses_are_shown_but_never_stored(db: PgPool) {
+    let app = app_with_places(db.clone(), fake_places().await);
+    let (cookie, trip) = owner_with_trip(&app).await;
+    let import = |name: &str, pin: &str| {
+        let link = format!("https://www.google.com/maps/place/{name}/data={pin}");
+        let (app, cookie) = (app.clone(), cookie.clone());
+        async move {
+            let body = json!({ "link": link });
+            let res = call(&app, "POST", "/api/places", Some(&cookie), body).await;
+            assert_eq!(res.status(), StatusCode::OK);
+            json_body(res).await["google_place_id"].clone()
+        }
+    };
+    let pin = "!3d35.6491207!4d139.7897739";
+    let id = import("teamLab", pin).await;
+    assert_eq!(id, "ChIJ_team-Lab");
+    // Same name in another city, nothing found, an outage, no pin, and an address in the link.
+    assert_eq!(import("teamLab", "!3d34.7!4d135.5").await, Value::Null);
+    assert_eq!(import("Nowhere", pin).await, Value::Null);
+    assert_eq!(import("Broken", pin).await, Value::Null);
+    assert_eq!(import("teamLab", "").await, Value::Null);
+    assert_eq!(import("teamLab,+Toyosu", pin).await, Value::Null);
+
+    let day = lisbon()["start_date"].clone();
+    let mut body = json!({ "day": day, "title": "teamLab", "google_place_id": id });
+    let stops = format!("{trip}/stops");
+    let res = call(&app, "POST", &stops, Some(&cookie), body.clone()).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let stop = get(&app, &trip, &cookie).await["stops"][0].clone();
+    assert_eq!(stop["google_place_id"], "ChIJ_team-Lab");
+    let path = format!("{stops}/{}", stop["id"]);
+    let address = format!("{path}/address");
+    let shown = get(&app, &address, &cookie).await;
+    assert_eq!(shown["address"], "6-1-16 Toyosu, Tokyo");
+    let stored: String = sqlx::query_scalar("SELECT address FROM stops")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(stored, "");
+
+    let ben = session(&sign_up(&app, "ben@example.com").await);
+    let res = call(&app, "GET", &address, Some(&ben), Value::Null).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // An ID Google has retired shows nothing, and so does one replaced by a typed address.
+    for (version, id, typed) in [(1, "gone", ""), (2, "ChIJ_team-Lab", "Typed by hand")] {
+        body["version"] = json!(version);
+        body["google_place_id"] = json!(id);
+        body["address"] = json!(typed);
+        let res = call(&app, "PUT", &path, Some(&cookie), body.clone()).await;
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+        assert_eq!(get(&app, &address, &cookie).await["address"], Value::Null);
+    }
+
+    body["google_place_id"] = json!("../secrets");
+    let res = call(&app, "POST", &stops, Some(&cookie), body).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }

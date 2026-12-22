@@ -21,6 +21,8 @@ export type Stop = {
   address: string
   notes: string
   link: string
+  /** Set when Google Maps can supply the address, which we may show but not save. */
+  google_place_id: string | null
   added_by_id: number | null
   added_by: string | null
   version: number
@@ -28,7 +30,7 @@ export type Stop = {
   people: number[] | null
 }
 export type Person = { id: number; name: string; user_id: number | null }
-export type StopInput = Pick<Stop, 'day' | 'start_time' | 'duration_minutes' | 'title' | 'address' | 'notes' | 'link' | 'people'>
+export type StopInput = Pick<Stop, 'day' | 'start_time' | 'duration_minutes' | 'title' | 'address' | 'notes' | 'link' | 'google_place_id' | 'people'>
 export type TripDetail = Trip & { people: Person[]; stops: Stop[] }
 
 export type Invite = Pick<Trip, 'name' | 'destination' | 'start_date' | 'end_date'> & { owner: string }
@@ -84,6 +86,12 @@ export const createStop = (trip: number, body: StopInput) => request<void>('POST
 export const updateStop = (trip: number, stop: number, body: StopInput & { version: number }) =>
   request<void>('PUT', `/trips/${trip}/stops/${stop}`, body)
 export const deleteStop = (trip: number, stop: number) => request<void>('DELETE', `/trips/${trip}/stops/${stop}`)
+
+/** Reads a place from a Google Maps link. The title or address is empty when the link doesn't have one. */
+export const importPlace = (link: string) =>
+  request<Pick<Stop, 'title' | 'address' | 'link' | 'google_place_id'>>('POST', '/places', { link })
+export const googleAddress = (trip: number, stop: number) =>
+  request<{ address: string | null }>('GET', `/trips/${trip}/stops/${stop}/address`)
 
 export const addPerson = (trip: number, name: string) => request<void>('POST', `/trips/${trip}/people`, { name })
 export const renamePerson = (trip: number, person: number, name: string) =>

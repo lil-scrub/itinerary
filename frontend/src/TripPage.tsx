@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api'
 import { dateRange, daysBetween, longDay, shortDay, today } from './dates'
 import { names, toBlocks } from './people'
@@ -17,6 +17,20 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
   const [open, setOpen] = useState<Open>(null)
   /** Whose plan to show; null is the whole group. */
   const [person, setPerson] = useState<number | null>(null)
+
+  /** Addresses from Google by place ID, so each is only fetched (and paid for) once per visit. */
+  const addresses = useRef(new Map<string, Promise<string | null>>())
+  const findAddress = useCallback(
+    (stop: number, place: string) => {
+      let found = addresses.current.get(place)
+      if (!found) {
+        found = api.googleAddress(id, stop).then((r) => r.address, () => null)
+        addresses.current.set(place, found)
+      }
+      return found
+    },
+    [id],
+  )
 
   const formOpen = open !== null
 
@@ -76,7 +90,7 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
 
   const isEditing = (s: api.Stop) => open !== null && 'editing' in open && open.editing === s.id
   const row = (s: api.Stop, clashes: Clashes, who?: string) => (
-    <StopRow key={s.id} stop={s} who={who} clashes={clashes.get(s.id)} mine={s.added_by_id === user.id} onEdit={() => setOpen({ editing: s.id })} />
+    <StopRow key={s.id} stop={s} who={who} clashes={clashes.get(s.id)} mine={s.added_by_id === user.id} onEdit={() => setOpen({ editing: s.id })} findAddress={findAddress} />
   )
   const rowOrForm = (s: api.Stop, clashes: Clashes, who?: string) =>
     isEditing(s) ? (
@@ -194,10 +208,11 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
   )
 }
 
+type FindAddress = (stop: number, place: string) => Promise<string | null>
 type Clashes = Map<number, api.Stop[]>
-type RowProps = { stop: api.Stop; who?: string; clashes?: api.Stop[]; mine: boolean; onEdit: () => void }
+type RowProps = { stop: api.Stop; who?: string; clashes?: api.Stop[]; mine: boolean; onEdit: () => void; findAddress: FindAddress }
 
-function StopRow({ stop, who, clashes, mine, onEdit }: RowProps) {
+function StopRow({ stop, who, clashes, mine, onEdit, findAddress }: RowProps) {
   const length = stop.duration_minutes
   return (
     <li>
@@ -218,6 +233,9 @@ function StopRow({ stop, who, clashes, mine, onEdit }: RowProps) {
             {stop.address}
           </a>
         )}
+        {!stop.address && stop.google_place_id && (
+          <GoogleAddress key={stop.google_place_id} stop={stop} place={stop.google_place_id} findAddress={findAddress} />
+        )}
         {stop.notes && <span className="notes">{stop.notes}</span>}
         {stop.link && (
           <a href={stop.link} target="_blank" rel="noreferrer">{new URL(stop.link).hostname.replace(/^www\./, '')}</a>
@@ -226,5 +244,25 @@ function StopRow({ stop, who, clashes, mine, onEdit }: RowProps) {
       </div>
       <button className="text-button" onClick={onEdit} aria-label={`Edit ${stop.title}`}>Edit</button>
     </li>
+  )
+}
+
+function GoogleAddress({ stop, place, findAddress }: { stop: api.Stop; place: string; findAddress: FindAddress }) {
+  const [address, setAddress] = useState<string | null>(null)
+  useEffect(() => {
+    let current = true
+    findAddress(stop.id, place).then((found) => current && setAddress(found))
+    return () => {
+      current = false
+    }
+  }, [stop.id, place, findAddress])
+
+  if (!address) return null
+  const params = new URLSearchParams({ api: '1', query: stop.title, query_place_id: place })
+  return (
+    <span className="google-address">
+      <a href={`https://www.google.com/maps/search/?${params}`} target="_blank" rel="noreferrer">{address}</a>{' '}
+      <span className="google-credit" translate="no">Google Maps</span>
+    </span>
   )
 }

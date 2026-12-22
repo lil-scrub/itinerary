@@ -6,7 +6,7 @@ rust = "stable"
 DATABASE_URL = "postgres://app:app@localhost:5602/app"
 RUST_LOG = "info,tower_http=debug"
 PUBLIC_URL = "http://localhost:5173"
-_.file = ".env" # optional and gitignored: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
+_.file = ".env" # optional and gitignored: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_MAPS_API_KEY
 DEV_LOGIN = "true" # account switcher; release builds ignore it
 COOKIE_SECURE = "false" # local dev is plain http
 

@@ -120,7 +120,7 @@ function TripForm({ trip, submitLabel, busyLabel, cancelTo, save }: Props) {
         <input name="name" required maxLength={100} defaultValue={trip?.name} />
       </label>
       <label>
-        Destination (optional)
+        Destination
         <input name="destination" maxLength={100} defaultValue={trip?.destination} />
       </label>
       <div className="pair">

@@ -61,6 +61,12 @@ Off until `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set: in `.env` at th
 - `https://itinerary.scottlapaglia.com/api/auth/google/callback`
 - `http://localhost:5173/api/auth/google/callback`
 
+## Google Maps import
+
+"Add a stop" can import a place from a Google Maps link. That works without a key, but many links have no address. To show addresses for those, set `GOOGLE_MAPS_API_KEY` in the same two `.env` files as above. In the Google Cloud console, turn on billing and "Places API (New)", restrict the key to that API, and set a daily quota to cap the cost.
+
+Google's terms allow storing a place's ID but not its address. So stops keep only the ID, and the address is fetched when a trip is opened and shown with a "Google Maps" credit. The terms also require the site to have a public privacy policy and terms of use that refer to Google's.
+
 ## Deployment
 
 Every push to `main` builds `ghcr.io/lil-scrub/itinerary` and deploys it to the DigitalOcean droplet, where it lives in `~/apps/itinerary`. Caddy routes `itinerary.scottlapaglia.com` to the app and handles HTTPS. The production database password is generated on first deploy and stored in `~/apps/itinerary/.env` on the droplet.

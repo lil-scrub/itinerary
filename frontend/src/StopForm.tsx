@@ -26,6 +26,15 @@ export default function StopForm({ tripId, days, day, stop, people, userId, star
   const [hours, setHours] = useState(length >= 60 ? String(Math.floor(length / 60)) : '')
   const [minutes, setMinutes] = useState(length % 60 ? String(length % 60) : '')
   const duration = Number(hours) * 60 + Number(minutes)
+  const [title, setTitle] = useState(stop?.title ?? '')
+  const [address, setAddress] = useState(stop?.address ?? '')
+  const [link, setLink] = useState(stop?.link ?? '')
+  /** Google's ID for the place, and the link it came from. A different link means a different place. */
+  const [place, setPlace] = useState({ id: stop?.google_place_id ?? null, link: stop?.link ?? '' })
+  const placeId = link === place.link ? place.id : null
+  const [mapsLink, setMapsLink] = useState('')
+  const [importing, setImporting] = useState(false)
+  const [imported, setImported] = useState<{ ok: boolean; message: string }>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -51,6 +60,30 @@ export default function StopForm({ tripId, days, day, stop, people, userId, star
     onClose()
   }
 
+  async function importLink() {
+    if (importing || !mapsLink.trim()) return
+    setImporting(true)
+    setImported(undefined)
+    try {
+      const found = await api.importPlace(mapsLink)
+      // Replace all three, so nothing is left over from a link imported before.
+      setTitle(found.title)
+      setAddress(found.address)
+      setLink(found.link)
+      setPlace({ id: found.google_place_id, link: found.link })
+      setMapsLink('')
+      const message = !found.title
+        ? 'This is a pin without a name, so give the stop a title.'
+        : found.address || found.google_place_id
+          ? `Filled in ${found.title}. Check the details, then add the stop.`
+          : `Filled in ${found.title}. The link didn't include an address, so add one if you need it.`
+      setImported({ ok: true, message })
+    } catch (err) {
+      setImported({ ok: false, message: (err as Error).message })
+    }
+    setImporting(false)
+  }
+
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     if (going.length === 0) {
@@ -66,6 +99,7 @@ export default function StopForm({ tripId, days, day, stop, people, userId, star
       duration_minutes: duration || null,
       address: field('address'),
       link: field('link'),
+      google_place_id: placeId,
       notes: field('notes'),
       people: allGoing ? null : going,
     }
@@ -78,9 +112,38 @@ export default function StopForm({ tripId, days, day, stop, people, userId, star
 
   return (
     <form className="stop-form" onSubmit={submit} aria-label={stop ? `Edit ${stop.title}` : `Add a stop on ${longDay(day)}`}>
+      {!stop && (
+        <div>
+          <div className="import">
+            <label>
+              Import from Google Maps
+              <input
+                inputMode="url"
+                autoCapitalize="none"
+                autoComplete="off"
+                placeholder="Paste a link"
+                value={mapsLink}
+                onChange={(e) => setMapsLink(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter') return
+                  // Enter would otherwise submit the whole stop.
+                  e.preventDefault()
+                  importLink()
+                }}
+              />
+            </label>
+            <button type="button" className="button" disabled={importing || !mapsLink.trim()} onClick={importLink}>
+              {importing ? 'Importing…' : 'Import'}
+            </button>
+          </div>
+          <div role="status">
+            {imported && <small className={imported.ok ? undefined : 'error'}>{imported.message}</small>}
+          </div>
+        </div>
+      )}
       <label>
         What's the stop?
-        <input name="title" required maxLength={150} defaultValue={stop?.title} autoFocus />
+        <input name="title" required maxLength={150} value={title} onChange={(e) => setTitle(e.target.value)} autoFocus />
       </label>
       <label>
         Day
@@ -90,11 +153,11 @@ export default function StopForm({ tripId, days, day, stop, people, userId, star
       </label>
       <div className="pair">
         <label>
-          Time (optional)
+          Time
           <input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
         </label>
         <fieldset aria-describedby="ends">
-          <legend>How long? (optional)</legend>
+          <legend>How long?</legend>
           <div className="duration">
             <input type="number" inputMode="numeric" min={0} max={24} aria-label="Hours" value={hours} onChange={(e) => setHours(e.target.value)} />
             <span aria-hidden="true">h</span>
@@ -107,15 +170,16 @@ export default function StopForm({ tripId, days, day, stop, people, userId, star
         {time && duration > 0 ? `Ends at ${endTime(time, duration)} (${formatDuration(duration)}).` : ''}
       </small>
       <label>
-        Address (optional)
-        <input name="address" maxLength={300} defaultValue={stop?.address} />
+        Address
+        <input name="address" maxLength={300} value={address} onChange={(e) => setAddress(e.target.value)} />
+        {placeId && !address && <small>Leave this empty to show the address from Google Maps.</small>}
       </label>
       <label>
-        Link (optional)
-        <input name="link" inputMode="url" autoCapitalize="none" maxLength={1000} defaultValue={stop?.link} />
+        Link
+        <input name="link" inputMode="url" autoCapitalize="none" maxLength={1000} value={link} onChange={(e) => setLink(e.target.value)} />
       </label>
       <label>
-        Notes (optional)
+        Notes
         <textarea name="notes" rows={3} maxLength={2000} defaultValue={stop?.notes} />
       </label>
       {people.length > 1 && (
@@ -140,7 +204,7 @@ export default function StopForm({ tripId, days, day, stop, people, userId, star
       )}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="actions">
-        <button className="button" disabled={busy}>{busy ? 'Saving…' : stop ? 'Save changes' : 'Add stop'}</button>
+        <button className="button" disabled={busy || importing}>{busy ? 'Saving…' : stop ? 'Save changes' : 'Add stop'}</button>
         <button type="button" className="text-button" onClick={onClose}>Cancel</button>
         {stop && <button type="button" className="text-button delete" disabled={busy} onClick={remove}>Delete stop</button>}
       </div>
