@@ -783,3 +783,30 @@ async fn removing_a_member_ends_their_access(db: PgPool) {
     let res = call(&app, "POST", &join, Some(&ben), json!({ "name": "Ben" })).await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
+
+#[sqlx::test]
+async fn stops_can_have_a_duration(db: PgPool) {
+    let app = app(db);
+    let (ana, trip) = owner_with_trip(&app).await;
+    let stops = format!("{trip}/stops");
+    let train = |minutes: Value| {
+        let mut body = stop("2027-05-01", Some("23:30"), "Night train");
+        body["duration_minutes"] = minutes;
+        body["version"] = json!(1);
+        body
+    };
+    for bad in [0, -5, 1441] {
+        let res = call(&app, "POST", &stops, Some(&ana), train(json!(bad))).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+    let res = call(&app, "POST", &stops, Some(&ana), train(json!(95))).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let saved = get(&app, &trip, &ana).await["stops"][0].clone();
+    assert_eq!(saved["duration_minutes"], 95);
+    let path = format!("{stops}/{}", saved["id"]);
+    call(&app, "PUT", &path, Some(&ana), train(Value::Null)).await;
+    assert_eq!(
+        get(&app, &trip, &ana).await["stops"][0]["duration_minutes"],
+        Value::Null
+    );
+}

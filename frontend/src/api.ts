@@ -16,6 +16,7 @@ export type Stop = {
   id: number
   day: string
   start_time: string | null
+  duration_minutes: number | null
   title: string
   address: string
   notes: string
@@ -27,7 +28,7 @@ export type Stop = {
   people: number[] | null
 }
 export type Person = { id: number; name: string; user_id: number | null }
-export type StopInput = Pick<Stop, 'day' | 'start_time' | 'title' | 'address' | 'notes' | 'link' | 'people'>
+export type StopInput = Pick<Stop, 'day' | 'start_time' | 'duration_minutes' | 'title' | 'address' | 'notes' | 'link' | 'people'>
 export type TripDetail = Trip & { people: Person[]; stops: Stop[] }
 
 export type Invite = Pick<Trip, 'name' | 'destination' | 'start_date' | 'end_date'> & { owner: string }

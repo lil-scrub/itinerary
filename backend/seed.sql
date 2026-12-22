@@ -36,12 +36,12 @@ END $$;
 -- `day` counts from 1. `who` is NULL for the whole group.
 CREATE FUNCTION pg_temp.add_stop(
     trip BIGINT, day INT, at TIME, stop_title TEXT, who TEXT[], added_by TEXT,
-    place TEXT DEFAULT '', note TEXT DEFAULT '', url TEXT DEFAULT ''
+    place TEXT DEFAULT '', note TEXT DEFAULT '', url TEXT DEFAULT '', minutes INT DEFAULT NULL
 ) RETURNS VOID LANGUAGE plpgsql AS $$
 DECLARE stop BIGINT;
 BEGIN
-    INSERT INTO stops (trip_id, day, start_time, title, address, notes, link, created_by, for_everyone)
-    SELECT trip, t.start_date + day - 1, at, stop_title, place, note, url, u.id, who IS NULL
+    INSERT INTO stops (trip_id, day, start_time, title, address, notes, link, created_by, for_everyone, duration_minutes)
+    SELECT trip, t.start_date + day - 1, at, stop_title, place, note, url, u.id, who IS NULL, minutes
     FROM trips t, users u WHERE t.id = trip AND u.email = lower(added_by) || '@demo.test'
     RETURNING id INTO stop;
     INSERT INTO stop_travelers (stop_id, traveler_id)
@@ -57,14 +57,14 @@ BEGIN
     -- http://localhost:5173/join/demo-lisbon
     UPDATE trips SET invite_token = 'demo-lisbon' WHERE id = t;
     PERFORM pg_temp.add_stop(t, 1, '15:00', 'Check in at the hotel', NULL, 'Sam', 'Rua Augusta, Lisboa');
-    PERFORM pg_temp.add_stop(t, 1, '19:30', 'Dinner nearby', NULL, 'Priya');
+    PERFORM pg_temp.add_stop(t, 1, '19:30', 'Dinner nearby', NULL, 'Priya', minutes => 90);
     PERFORM pg_temp.add_stop(t, 2, '09:30', 'Pastéis de Belém', NULL, 'Sam', 'Rua de Belém 84, Lisboa', 'Go early, the line gets long', 'https://pasteisdebelem.pt/');
-    PERFORM pg_temp.add_stop(t, 2, '12:30', 'Lunch at Time Out Market', ARRAY['Sam', 'Priya'], 'Priya', 'Av. 24 de Julho 49, Lisboa');
-    PERFORM pg_temp.add_stop(t, 2, '14:00', 'Stroll along the river', ARRAY['Sam', 'Priya'], 'Priya');
-    PERFORM pg_temp.add_stop(t, 2, '13:00', 'National Tile Museum', ARRAY['Theo', 'Mum', 'Ben'], 'Theo', 'Rua da Madre de Deus 4, Lisboa');
+    PERFORM pg_temp.add_stop(t, 2, '12:30', 'Lunch at Time Out Market', ARRAY['Sam', 'Priya'], 'Priya', 'Av. 24 de Julho 49, Lisboa', minutes => 75);
+    PERFORM pg_temp.add_stop(t, 2, '14:00', 'Stroll along the river', ARRAY['Sam', 'Priya'], 'Priya', minutes => 90);
+    PERFORM pg_temp.add_stop(t, 2, '13:00', 'National Tile Museum', ARRAY['Theo', 'Mum', 'Ben'], 'Theo', 'Rua da Madre de Deus 4, Lisboa', minutes => 120);
     PERFORM pg_temp.add_stop(t, 2, '13:00', 'Resting at the hotel', ARRAY['Grandad'], 'Sam');
-    PERFORM pg_temp.add_stop(t, 2, '17:00', 'Fado show and dinner', NULL, 'Theo', 'Alfama, Lisboa', 'Booked under Theo');
-    PERFORM pg_temp.add_stop(t, 3, '10:00', 'Train to Sintra', ARRAY['Sam', 'Theo', 'Ben'], 'Theo', 'Rossio station, Lisboa');
+    PERFORM pg_temp.add_stop(t, 2, '17:00', 'Fado show and dinner', NULL, 'Theo', 'Alfama, Lisboa', 'Booked under Theo', minutes => 180);
+    PERFORM pg_temp.add_stop(t, 3, '10:00', 'Train to Sintra', ARRAY['Sam', 'Theo', 'Ben'], 'Theo', 'Rossio station, Lisboa', minutes => 40);
     PERFORM pg_temp.add_stop(t, 3, '11:00', 'Shopping in Chiado', ARRAY['Priya', 'Mum'], 'Priya');
     PERFORM pg_temp.add_stop(t, 3, '20:00', 'Sunset drinks', NULL, 'Sam', 'Miradouro da Senhora do Monte, Lisboa');
     PERFORM pg_temp.add_stop(t, 4, NULL, 'Pack and buy gifts', NULL, 'Sam');
@@ -72,7 +72,7 @@ BEGIN
     -- Coming up, owned by someone else, so Sam can't delete it.
     t := pg_temp.add_trip('Ski weekend', 'Chamonix, France', 45, 3, ARRAY['Priya', 'Sam'], ARRAY['Jo']);
     PERFORM pg_temp.add_stop(t, 1, '18:00', 'Pick up rental skis', NULL, 'Priya');
-    PERFORM pg_temp.add_stop(t, 2, '09:00', 'Beginner lesson', ARRAY['Sam', 'Jo'], 'Priya', '', 'Meet at the ski school desk');
+    PERFORM pg_temp.add_stop(t, 2, '09:00', 'Beginner lesson', ARRAY['Sam', 'Jo'], 'Priya', '', 'Meet at the ski school desk', minutes => 180);
     PERFORM pg_temp.add_stop(t, 2, '09:00', 'Off-piste with a guide', ARRAY['Priya'], 'Priya');
     PERFORM pg_temp.add_stop(t, 2, '19:00', 'Fondue', NULL, 'Sam');
 

@@ -147,7 +147,10 @@ textarea { resize: vertical; }
 .route li:only-child::before { content: none; }
 .stop-form { margin: 1rem 0; padding: 1.25rem; border-radius: 12px; background: var(--land); }
 .stop-form small { color: var(--ink); }
-.route .who { color: var(--ink); }
+.route .who, .route .length { color: var(--ink); }
+.route li > div > .clash { color: var(--error); font-weight: 600; }
+.duration { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; align-items: center; gap: 0.5rem; margin-top: 0.35rem; }
+.ends { min-height: 1.4em; margin-top: -0.75rem; }
 
 /* People */
 .viewing { display: flex; flex-wrap: wrap; gap: 0.5rem; padding-top: 1.5rem; }

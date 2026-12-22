@@ -3,6 +3,7 @@ import * as api from './api'
 import { dateRange, daysBetween, longDay, shortDay, today } from './dates'
 import { names, toBlocks } from './people'
 import { Link } from './router'
+import { endTime, findClashes, formatDuration } from './schedule'
 import StopForm from './StopForm'
 
 /** How often to pick up other people's changes while the page is visible. */
@@ -74,28 +75,29 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
   const formProps = { tripId: id, days, people, userId: user.id, reload, onClose: close }
 
   const isEditing = (s: api.Stop) => open !== null && 'editing' in open && open.editing === s.id
-  const row = (s: api.Stop, who?: string) => (
-    <StopRow key={s.id} stop={s} who={who} mine={s.added_by_id === user.id} onEdit={() => setOpen({ editing: s.id })} />
+  const row = (s: api.Stop, clashes: Clashes, who?: string) => (
+    <StopRow key={s.id} stop={s} who={who} clashes={clashes.get(s.id)} mine={s.added_by_id === user.id} onEdit={() => setOpen({ editing: s.id })} />
   )
-  const rowOrForm = (s: api.Stop, who?: string) =>
+  const rowOrForm = (s: api.Stop, clashes: Clashes, who?: string) =>
     isEditing(s) ? (
       <li key={s.id} className="editing">
         <StopForm {...formProps} day={s.day} stop={s} />
       </li>
     ) : (
-      row(s, who)
+      row(s, clashes, who)
     )
 
   /** One person's day: their own stops with the shared ones merged in. */
   function personDay(stops: api.Stop[], me: api.Person) {
     const mine = stops.filter((s) => s.people === null || s.people.includes(me.id))
     if (mine.length === 0) return null
+    const clashes = findClashes(mine)
     return (
       <ol className="route">
         {mine.map((s) => {
           const others = s.people?.filter((p) => p !== me.id)
-          if (!others) return rowOrForm(s, 'Everyone')
-          return rowOrForm(s, others.length ? `With ${names(others, people, user.id).replace(/^You/, 'you')}` : 'Solo')
+          if (!others) return rowOrForm(s, clashes, 'Everyone')
+          return rowOrForm(s, clashes, others.length ? `With ${names(others, people, user.id).replace(/^You/, 'you')}` : 'Solo')
         })}
       </ol>
     )
@@ -103,11 +105,12 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
 
   /** The whole group's day: one line that branches when people do different things. */
   function groupDay(stops: api.Stop[]) {
+    const clashes = findClashes(stops)
     return toBlocks(stops).map((block) => {
       if (block.kind === 'shared') {
         return (
           <ol className="route" key={`shared-${block.stops[0].id}`}>
-            {block.stops.map((s) => rowOrForm(s, isGroup ? 'Everyone' : undefined))}
+            {block.stops.map((s) => rowOrForm(s, clashes, isGroup ? 'Everyone' : undefined))}
           </ol>
         )
       }
@@ -121,7 +124,7 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
             {block.lanes.map((lane) => (
               <section key={lane.key} className="lane">
                 <h3>{names(lane.people, people, user.id)}</h3>
-                <ol className="route">{lane.stops.map((s) => row(s))}</ol>
+                <ol className="route">{lane.stops.map((s) => row(s, clashes))}</ol>
               </section>
             ))}
           </div>
@@ -191,14 +194,24 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
   )
 }
 
-type RowProps = { stop: api.Stop; who?: string; mine: boolean; onEdit: () => void }
+type Clashes = Map<number, api.Stop[]>
+type RowProps = { stop: api.Stop; who?: string; clashes?: api.Stop[]; mine: boolean; onEdit: () => void }
 
-function StopRow({ stop, who, mine, onEdit }: RowProps) {
+function StopRow({ stop, who, clashes, mine, onEdit }: RowProps) {
+  const length = stop.duration_minutes
   return (
     <li>
       {stop.start_time ? <time>{stop.start_time}</time> : <span className="any">Any time</span>}
       <div>
         <strong>{stop.title}</strong>
+        {length !== null && (
+          <span className="length">
+            {stop.start_time ? `Until ${endTime(stop.start_time, length)} (${formatDuration(length)})` : formatDuration(length)}
+          </span>
+        )}
+        {clashes && (
+          <span className="clash">Overlaps with {clashes.map((c) => `${c.title} at ${c.start_time}`).join(', ')}</span>
+        )}
         {who && <span className="who">{who}</span>}
         {stop.address && (
           <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(stop.address)}`} target="_blank" rel="noreferrer">

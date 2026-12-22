@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import * as api from './api'
 import { longDay } from './dates'
+import { endTime, formatDuration } from './schedule'
 
 type Props = {
   tripId: number
@@ -20,6 +21,11 @@ export default function StopForm({ tripId, days, day, stop, people, userId, star
   const everyone = people.map((p) => p.id)
   const [going, setGoing] = useState<number[]>((stop ? stop.people : startWith) ?? everyone)
   const allGoing = everyone.every((id) => going.includes(id))
+  const [time, setTime] = useState(stop?.start_time ?? '')
+  const length = stop?.duration_minutes ?? 0
+  const [hours, setHours] = useState(length >= 60 ? String(Math.floor(length / 60)) : '')
+  const [minutes, setMinutes] = useState(length % 60 ? String(length % 60) : '')
+  const duration = Number(hours) * 60 + Number(minutes)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -56,7 +62,8 @@ export default function StopForm({ tripId, days, day, stop, people, userId, star
     const input: api.StopInput = {
       title: field('title'),
       day: field('day'),
-      start_time: field('start_time') || null,
+      start_time: time || null,
+      duration_minutes: duration || null,
       address: field('address'),
       link: field('link'),
       notes: field('notes'),
@@ -75,18 +82,30 @@ export default function StopForm({ tripId, days, day, stop, people, userId, star
         What's the stop?
         <input name="title" required maxLength={150} defaultValue={stop?.title} autoFocus />
       </label>
+      <label>
+        Day
+        <select name="day" defaultValue={day}>
+          {days.map((d) => <option key={d} value={d}>{longDay(d)}</option>)}
+        </select>
+      </label>
       <div className="pair">
         <label>
-          Day
-          <select name="day" defaultValue={day}>
-            {days.map((d) => <option key={d} value={d}>{longDay(d)}</option>)}
-          </select>
-        </label>
-        <label>
           Time (optional)
-          <input name="start_time" type="time" defaultValue={stop?.start_time ?? ''} />
+          <input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
         </label>
+        <fieldset aria-describedby="ends">
+          <legend>How long? (optional)</legend>
+          <div className="duration">
+            <input type="number" inputMode="numeric" min={0} max={24} aria-label="Hours" value={hours} onChange={(e) => setHours(e.target.value)} />
+            <span aria-hidden="true">h</span>
+            <input type="number" inputMode="numeric" min={0} max={59} aria-label="Minutes" value={minutes} onChange={(e) => setMinutes(e.target.value)} />
+            <span aria-hidden="true">min</span>
+          </div>
+        </fieldset>
       </div>
+      <small id="ends" className="ends">
+        {time && duration > 0 ? `Ends at ${endTime(time, duration)} (${formatDuration(duration)}).` : ''}
+      </small>
       <label>
         Address (optional)
         <input name="address" maxLength={300} defaultValue={stop?.address} />

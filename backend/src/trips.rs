@@ -50,6 +50,7 @@ struct Stop {
     day: NaiveDate,
     #[serde(serialize_with = "hours_minutes")]
     start_time: Option<NaiveTime>,
+    duration_minutes: Option<i32>,
     title: String,
     address: String,
     notes: String,
@@ -94,6 +95,7 @@ struct TripInput {
 struct StopInput {
     day: NaiveDate,
     start_time: Option<NaiveTime>,
+    duration_minutes: Option<i32>,
     title: String,
     #[serde(default)]
     address: String,
@@ -166,7 +168,7 @@ async fn show(
 ) -> Result<Json<TripDetail>, AppError> {
     let trip = find_trip(&state.db, trip, user.id).await?;
     let stops = sqlx::query_as(
-        "SELECT s.id, s.day, s.start_time, s.title, s.address, s.notes, s.link,
+        "SELECT s.id, s.day, s.start_time, s.duration_minutes, s.title, s.address, s.notes, s.link,
                 s.created_by AS added_by_id, u.name AS added_by, s.version,
                 CASE WHEN NOT s.for_everyone THEN ARRAY(
                     SELECT traveler_id FROM stop_travelers WHERE stop_id = s.id ORDER BY 1
@@ -257,8 +259,8 @@ async fn create_stop(
     let mut tx = state.db.begin().await?;
     check_day(&mut tx, trip, input.day).await?;
     let stop: i64 = sqlx::query_scalar(
-        "INSERT INTO stops (trip_id, day, start_time, title, address, notes, link, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+        "INSERT INTO stops (trip_id, day, start_time, title, address, notes, link, created_by, duration_minutes)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
     )
     .bind(trip)
     .bind(input.day)
@@ -268,6 +270,7 @@ async fn create_stop(
     .bind(&input.notes)
     .bind(&input.link)
     .bind(user.id)
+    .bind(input.duration_minutes)
     .fetch_one(&mut *tx)
     .await?;
     set_people(&mut tx, trip, stop, input.people).await?;
@@ -288,7 +291,7 @@ async fn update_stop(
     check_day(&mut tx, trip, input.day).await?;
     let updated = sqlx::query(
         "UPDATE stops SET day = $4, start_time = $5, title = $6, address = $7, notes = $8,
-                link = $9, version = version + 1
+                link = $9, duration_minutes = $10, version = version + 1
          WHERE id = $1 AND trip_id = $2 AND version = $3",
     )
     .bind(stop)
@@ -300,6 +303,7 @@ async fn update_stop(
     .bind(&input.address)
     .bind(&input.notes)
     .bind(&input.link)
+    .bind(input.duration_minutes)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -602,6 +606,12 @@ impl StopInput {
         let title = text(&self.title, 150, "Keep the title under 150 characters.")?;
         if title.is_empty() {
             return Err(invalid("Give the stop a title."));
+        }
+        if self
+            .duration_minutes
+            .is_some_and(|m| !(1..=1440).contains(&m))
+        {
+            return Err(invalid("Durations can be from 1 minute to 24 hours."));
         }
         if self.people.as_ref().is_some_and(Vec::is_empty) {
             return Err(invalid("Pick at least one person."));
