@@ -1,0 +1,58 @@
+[tools]
+node = "22"
+rust = "stable"
+
+[env]
+DATABASE_URL = "postgres://app:app@localhost:5602/app"
+RUST_LOG = "info,tower_http=debug"
+
+[tasks.install]
+description = "Install frontend deps and fetch Rust crates"
+run = ["npm --prefix frontend install", "cargo fetch --manifest-path backend/Cargo.toml"]
+
+[tasks."db:up"]
+description = "Start local Postgres (waits until healthy)"
+run = "docker compose up -d --wait db"
+
+[tasks."db:down"]
+description = "Stop local Postgres"
+run = "docker compose down"
+
+[tasks."db:reset"]
+description = "Delete local Postgres data and start fresh"
+run = ["docker compose down -v", "docker compose up -d --wait db"]
+
+[tasks."dev:api"]
+description = "Run the Rust API on :3000 (migrations run on startup)"
+depends = ["db:up"]
+dir = "backend"
+run = "cargo run"
+
+[tasks."dev:web"]
+description = "Run the Vite dev server on :5173 (proxies /api to :3000)"
+dir = "frontend"
+run = "npm run dev"
+
+[tasks.dev]
+description = "Run API and web together"
+depends = ["dev:api", "dev:web"]
+
+[tasks.check]
+description = "Lint and type-check everything"
+run = [
+  "cargo clippy --manifest-path backend/Cargo.toml -- -D warnings",
+  "cargo fmt --manifest-path backend/Cargo.toml --check",
+  "npm --prefix frontend run typecheck",
+]
+
+[tasks.build]
+description = "Build the production image locally"
+run = "docker build -t itinerary:local ."
+
+[tasks.deploy]
+description = "Deploy: push main, which triggers the GitHub Actions deploy"
+run = ["git push origin main", "gh run watch --exit-status $(gh run list --workflow deploy.yml --limit 1 --json databaseId -q '.[0].databaseId')"]
+
+[tasks.logs]
+description = "Tail production logs on the droplet"
+run = "ssh root@159.223.151.67 'cd ~/apps/itinerary && docker compose logs -f --tail=200'"

@@ -1,0 +1,39 @@
+# Production stack on the droplet, copied to ~/apps/itinerary/compose.yaml by CI.
+# .env next to it (created on first deploy) holds POSTGRES_PASSWORD and IMAGE_TAG.
+name: itinerary
+services:
+  # Named after the project, not "app": every service on the shared `caddy`
+  # network is reachable by its service name, so a generic name would hijack
+  # another stack's "app" (meal-prepper resolves app:8000 on that network).
+  itinerary:
+    image: ghcr.io/lil-scrub/itinerary:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://app:${POSTGRES_PASSWORD}@db:5432/app
+      RUST_LOG: info
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [default, caddy]
+    labels:
+      caddy: itinerary.scottlapaglia.com
+      caddy.reverse_proxy: "{{upstreams 8080}}"
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: app
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+networks:
+  caddy:
+    external: true
+volumes:
+  pgdata:

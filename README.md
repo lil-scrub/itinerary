@@ -1,0 +1,57 @@
+# itinerary
+
+A collaborative itinerary planner to share with family and friends.
+
+**Live:** https://itinerary.scottlapaglia.com · **Source:** https://github.com/lil-scrub/itinerary
+
+## Architecture
+
+```
+frontend/   React + TypeScript (Vite). Calls the API at /api/*.
+backend/    Rust (axum + sqlx). Serves /api/* and, in production, the built frontend.
+            migrations/ holds SQL migrations, which run automatically on startup.
+compose.yaml            Local Postgres for development.
+Dockerfile              Single production image: builds the frontend, then the Rust server.
+deploy/                 Production compose stack and droplet-side deploy script.
+.github/workflows/      CI: build image → push to GHCR → deploy to the droplet.
+mise.toml               Tool versions (Node, Rust) and project tasks.
+```
+
+```
+Browser ──https──▶ Caddy (droplet, auto-TLS) ──▶ app container :8080 ──▶ Postgres container
+                                                   ├─ /api/*  → axum handlers
+                                                   └─ /*      → static React build
+```
+
+In development, Vite (`:5173`) serves the frontend and proxies `/api` to the Rust server on `:3000`.
+
+## Getting started
+
+Requires [mise](https://mise.jdx.dev) and Docker.
+
+```sh
+mise install        # Node + Rust at the pinned versions
+mise run install    # npm deps + crates
+mise run dev        # Postgres, API on :3000, web on http://localhost:5173
+```
+
+## Tasks
+
+| Task | What it does |
+| --- | --- |
+| `mise run dev` | Start Postgres, the API and the web dev server |
+| `mise run check` | clippy, rustfmt and TypeScript checks |
+| `mise run db:reset` | Wipe and restart the local database |
+| `mise run build` | Build the production Docker image locally |
+| `mise run deploy` | Push `main` and watch the deploy workflow |
+| `mise run logs` | Tail production logs on the droplet |
+
+## Database
+
+Postgres 17. Add a migration as `backend/migrations/NNNN_description.sql`; it runs on the next server start, locally and in production. Local connection: `postgres://app:app@localhost:5602/app`.
+
+## Deployment
+
+Every push to `main` builds `ghcr.io/lil-scrub/itinerary` and deploys it to the DigitalOcean droplet, where it lives in `~/apps/itinerary`. Caddy routes `itinerary.scottlapaglia.com` to the app and handles HTTPS. The production database password is generated on first deploy and stored in `~/apps/itinerary/.env` on the droplet.
+
+Repository secrets used by CI: `DROPLET_HOST`, `DROPLET_USER`, `DROPLET_SSH_KEY`.
