@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api'
 import { ChangeBanner, wasAt } from './changes'
+import ExchangeRate from './ExchangeRate'
 import { dateRange, daysBetween, longDay, shortDay, today } from './dates'
 import { names, toBlocks } from './people'
 import { Link } from './router'
@@ -165,6 +166,9 @@ export default function TripPage({ id, user, changes, onDismiss }: Props) {
           {trip.destination && <>{trip.destination}, </>}
           {dateRange(trip.start_date, trip.end_date)}
         </p>
+        {trip.local_currency && trip.home_currency && (
+          <ExchangeRate key={`${trip.local_currency}-${trip.home_currency}`} trip={id} />
+        )}
         <div className="actions">
           <Link href={`/trips/${id}/people`}>{isGroup ? `Who's going (${people.length})` : 'Add or invite people'}</Link>
           <Link href={`/trips/${id}/edit`}>Edit trip</Link>

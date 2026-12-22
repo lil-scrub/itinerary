@@ -55,7 +55,7 @@ BEGIN
     t := pg_temp.add_trip('Lisbon with the family', 'Portugal', -1, 4,
         ARRAY['Sam', 'Priya', 'Theo'], ARRAY['Mum', 'Ben', 'Grandad']);
     -- http://localhost:5173/join/demo-lisbon
-    UPDATE trips SET invite_token = 'demo-lisbon' WHERE id = t;
+    UPDATE trips SET invite_token = 'demo-lisbon', local_currency = 'EUR', home_currency = 'GBP' WHERE id = t;
     PERFORM pg_temp.add_stop(t, 1, '15:00', 'Check in at the hotel', NULL, 'Sam', 'Rua Augusta, Lisboa');
     PERFORM pg_temp.add_stop(t, 1, '19:30', 'Dinner nearby', NULL, 'Priya', minutes => 90);
     PERFORM pg_temp.add_stop(t, 2, '09:30', 'Pastéis de Belém', NULL, 'Sam', 'Rua de Belém 84, Lisboa', 'Go early, the line gets long', 'https://pasteisdebelem.pt/');

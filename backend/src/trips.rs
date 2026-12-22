@@ -14,7 +14,9 @@ use crate::{
     auth::{random_token, User},
     changes,
     error::AppError,
-    places, AppState,
+    places,
+    rates::{self, Rate},
+    AppState,
 };
 
 const MAX_DAYS: i64 = 90;
@@ -24,6 +26,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list).post(create))
         .route("/{trip}", get(show).put(update).delete(remove))
+        .route("/{trip}/rate", get(exchange_rate))
         .route("/{trip}/invite", post(create_invite).delete(cancel_invite))
         .route("/{trip}/people", post(add_person))
         .route(
@@ -42,6 +45,9 @@ struct Trip {
     destination: String,
     start_date: NaiveDate,
     end_date: NaiveDate,
+    /// Both are set when the trip shows an exchange rate, otherwise neither.
+    local_currency: Option<String>,
+    home_currency: Option<String>,
     role: String,
     /// Only filled in for the owner.
     invite_token: Option<String>,
@@ -93,6 +99,8 @@ struct TripInput {
     destination: String,
     start_date: NaiveDate,
     end_date: NaiveDate,
+    local_currency: Option<String>,
+    home_currency: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -122,7 +130,8 @@ struct StopUpdate {
 
 async fn list(user: User, State(state): State<AppState>) -> Result<Json<Vec<Trip>>, AppError> {
     let trips = sqlx::query_as(
-        "SELECT t.id, t.name, t.destination, t.start_date, t.end_date, m.role,
+        "SELECT t.id, t.name, t.destination, t.start_date, t.end_date,
+                t.local_currency, t.home_currency, m.role,
                 CASE WHEN m.role = 'owner' THEN t.invite_token END AS invite_token
          FROM trips t JOIN trip_members m ON m.trip_id = t.id
          WHERE m.user_id = $1 ORDER BY t.start_date, t.id",
@@ -141,13 +150,15 @@ async fn create(
     let input = input.cleaned()?;
     let mut tx = state.db.begin().await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO trips (name, destination, start_date, end_date)
-         VALUES ($1, $2, $3, $4) RETURNING id",
+        "INSERT INTO trips (name, destination, start_date, end_date, local_currency, home_currency)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
     )
     .bind(&input.name)
     .bind(&input.destination)
     .bind(input.start_date)
     .bind(input.end_date)
+    .bind(&input.local_currency)
+    .bind(&input.home_currency)
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query("INSERT INTO trip_members (trip_id, user_id, role) VALUES ($1, $2, 'owner')")
@@ -207,7 +218,8 @@ async fn update(
     let mut tx = state.db.begin().await?;
     // Updating locks the trip row, so no stop can be added to a removed day meanwhile.
     sqlx::query(
-        "UPDATE trips SET name = $2, destination = $3, start_date = $4, end_date = $5
+        "UPDATE trips SET name = $2, destination = $3, start_date = $4, end_date = $5,
+                local_currency = $6, home_currency = $7
          WHERE id = $1",
     )
     .bind(trip)
@@ -215,6 +227,8 @@ async fn update(
     .bind(&input.destination)
     .bind(input.start_date)
     .bind(input.end_date)
+    .bind(&input.local_currency)
+    .bind(&input.home_currency)
     .execute(&mut *tx)
     .await?;
     let stranded: bool = sqlx::query_scalar(
@@ -389,6 +403,23 @@ async fn google_address(
         None => None,
     };
     Ok(Json(json!({ "address": address })))
+}
+
+/// The rate for the trip's currencies, or null if it's turned off or unavailable right now.
+async fn exchange_rate(
+    user: User,
+    State(state): State<AppState>,
+    Path(trip): Path<i64>,
+) -> Result<Json<Option<Rate>>, AppError> {
+    let trip = find_trip(&state.db, trip, user.id).await?;
+    let (Some(local), Some(home)) = (trip.local_currency, trip.home_currency) else {
+        return Ok(Json(None));
+    };
+    let rate = state.rates.latest(&local, &home).await;
+    Ok(Json(
+        rate.inspect_err(|e| tracing::warn!("exchange rate lookup failed: {e:#}"))
+            .ok(),
+    ))
 }
 
 async fn add_person(
@@ -575,7 +606,8 @@ async fn set_people(
 /// Every trip route goes through this. Non-members get the same 404 as a missing trip.
 async fn find_trip(db: &PgPool, trip: i64, user: i64) -> Result<Trip, AppError> {
     sqlx::query_as(
-        "SELECT t.id, t.name, t.destination, t.start_date, t.end_date, m.role,
+        "SELECT t.id, t.name, t.destination, t.start_date, t.end_date,
+                t.local_currency, t.home_currency, m.role,
                 CASE WHEN m.role = 'owner' THEN t.invite_token END AS invite_token
          FROM trips t JOIN trip_members m ON m.trip_id = t.id
          WHERE t.id = $1 AND m.user_id = $2",
@@ -622,6 +654,15 @@ impl TripInput {
         }
         if days > MAX_DAYS {
             return Err(invalid("Trips can be up to 90 days long."));
+        }
+        match (&self.local_currency, &self.home_currency) {
+            (None, None) => {}
+            (Some(local), Some(home)) if rates::is_code(local) && rates::is_code(home) => {
+                if local == home {
+                    return Err(invalid("Pick two different currencies."));
+                }
+            }
+            _ => return Err(invalid("Pick both currencies to show an exchange rate.")),
         }
         Ok(Self {
             name,

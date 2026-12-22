@@ -5,6 +5,7 @@ const format = (day: string, options: Intl.DateTimeFormatOptions) =>
   new Intl.DateTimeFormat(undefined, { ...options, timeZone: 'UTC' }).format(Date.parse(day))
 
 export const longDay = (day: string) => format(day, { weekday: 'long', day: 'numeric', month: 'long' })
+export const mediumDay = (day: string) => format(day, { day: 'numeric', month: 'short' })
 export const shortDay = (day: string) => format(day, { weekday: 'short', day: 'numeric' })
 
 export function dateRange(start: string, end: string) {

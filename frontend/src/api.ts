@@ -6,11 +6,17 @@ export type Trip = {
   destination: string
   start_date: string
   end_date: string
+  /** Both are set when the trip shows an exchange rate, otherwise neither. */
+  local_currency: string | null
+  home_currency: string | null
   role: 'owner' | 'member'
   /** Only the owner gets this. Null means there's no working link. */
   invite_token: string | null
 }
-export type TripInput = Pick<Trip, 'name' | 'destination' | 'start_date' | 'end_date'>
+export type TripInput = Pick<Trip, 'name' | 'destination' | 'start_date' | 'end_date' | 'local_currency' | 'home_currency'>
+
+/** One `base` buys `rate` of `quote`. */
+export type Rate = { base: string; quote: string; rate: number; date: string }
 
 export type Stop = {
   id: number
@@ -81,6 +87,9 @@ export const createTrip = (body: TripInput) => request<Trip>('POST', '/trips', b
 export const getTrip = (id: number) => request<TripDetail>('GET', `/trips/${id}`)
 export const updateTrip = (id: number, body: TripInput) => request<Trip>('PUT', `/trips/${id}`, body)
 export const deleteTrip = (id: number) => request<void>('DELETE', `/trips/${id}`)
+
+/** Null when the rate is turned off or can't be looked up right now. */
+export const getRate = (trip: number) => request<Rate | null>('GET', `/trips/${trip}/rate`)
 
 export const createStop = (trip: number, body: StopInput) => request<void>('POST', `/trips/${trip}/stops`, body)
 export const updateStop = (trip: number, stop: number, body: StopInput & { version: number }) =>

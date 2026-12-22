@@ -112,6 +112,8 @@ small { color: var(--muted); font-size: 0.9rem; font-weight: 400; }
 .swap { margin-top: 1.5rem; }
 
 textarea { resize: vertical; }
+.check { display: flex; align-items: center; gap: 0.6rem; }
+.check input { flex: none; width: 1.25rem; height: 1.25rem; margin: 0 0 0.15rem; accent-color: var(--sign); }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
 .pair > * { min-width: 0; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.5rem; }
@@ -137,6 +139,9 @@ textarea { resize: vertical; }
 .trip-head { padding: clamp(1.5rem, 4vw, 2.5rem) max(1.25rem, calc((100% - 48rem) / 2 + 1.25rem)); background: var(--land); }
 .trip-head h1 { margin: 0.75rem 0 0.5rem; }
 .trip-head > p { margin-bottom: 0.75rem; font-size: 1.15rem; }
+.trip-head > .rate { font-size: 1rem; }
+.rate { display: flex; flex-wrap: wrap; gap: 0 1.25rem; }
+.rate span { color: var(--muted); }
 .day-nav { position: sticky; top: 0; z-index: 1; display: flex; gap: 0.25rem; overflow-x: auto; padding: 0.5rem max(0.75rem, calc((100% - 48rem) / 2 + 0.6rem)); background: var(--sign); }
 .day-nav a { flex: none; padding: 0.5rem 0.7rem 0.4rem; border-radius: 6px; color: #fff; font-weight: 600; text-decoration: none; }
 .day-nav a:hover { background: var(--sign-dark); }

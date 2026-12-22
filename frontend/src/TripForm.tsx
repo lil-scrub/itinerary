@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import * as api from './api'
+import { currencies } from './currencies'
 import { Link, navigate } from './router'
 
 export function NewTrip() {
@@ -92,6 +93,7 @@ type Props = {
 function TripForm({ trip, submitLabel, busyLabel, cancelTo, save }: Props) {
   const [start, setStart] = useState(trip?.start_date ?? '')
   const [end, setEnd] = useState(trip?.end_date ?? '')
+  const [showRate, setShowRate] = useState(Boolean(trip?.local_currency))
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -106,6 +108,8 @@ function TripForm({ trip, submitLabel, busyLabel, cancelTo, save }: Props) {
         destination: String(data.get('destination')),
         start_date: start,
         end_date: end,
+        local_currency: showRate ? String(data.get('local_currency')) : null,
+        home_currency: showRate ? String(data.get('home_currency')) : null,
       })
     } catch (err) {
       setError((err as Error).message)
@@ -141,11 +145,35 @@ function TripForm({ trip, submitLabel, busyLabel, cancelTo, save }: Props) {
           <input type="date" required min={start} value={end} onChange={(e) => setEnd(e.target.value)} />
         </label>
       </div>
+      <label className="check">
+        <input type="checkbox" checked={showRate} onChange={(e) => setShowRate(e.target.checked)} />
+        Show an exchange rate
+      </label>
+      {showRate && (
+        <>
+          <CurrencySelect label="Local currency" name="local_currency" value={trip?.local_currency} />
+          <CurrencySelect label="Home currency" name="home_currency" value={trip?.home_currency} />
+        </>
+      )}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="actions">
         <button className="button" disabled={busy}>{busy ? busyLabel : submitLabel}</button>
         <Link href={cancelTo}>Cancel</Link>
       </div>
     </form>
+  )
+}
+
+function CurrencySelect({ label, name, value }: { label: string; name: string; value?: string | null }) {
+  return (
+    <label>
+      {label}
+      <select name={name} required defaultValue={value ?? ''}>
+        <option value="" disabled>Choose…</option>
+        {currencies().map((c) => (
+          <option key={c.code} value={c.code}>{c.name} ({c.code})</option>
+        ))}
+      </select>
+    </label>
   )
 }

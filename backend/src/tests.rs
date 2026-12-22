@@ -16,7 +16,12 @@ fn app(db: PgPool) -> Router {
 }
 
 fn app_with_places(db: PgPool, places: crate::places::Places) -> Router {
-    crate::router(db, "does-not-exist", true, None, places)
+    crate::router(db, "does-not-exist", true, None, places, no_rates())
+}
+
+/// Every lookup fails, without touching the network.
+fn no_rates() -> crate::rates::Rates {
+    crate::rates::Rates::new(String::new())
 }
 
 async fn call(
@@ -219,7 +224,7 @@ async fn app_with_google(db: PgPool) -> Router {
         http: reqwest::Client::new(),
     };
     let places = crate::places::Places::new(None, String::new());
-    crate::router(db, "does-not-exist", true, Some(google), places)
+    crate::router(db, "does-not-exist", true, Some(google), places, no_rates())
 }
 
 /// Goes through the redirect to Google and back, returning the callback response.
@@ -1112,4 +1117,85 @@ async fn people_hear_when_someone_else_moves_their_stop(db: PgPool) {
 
     let res = call(&app, "GET", "/api/changes", None, Value::Null).await;
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
+async fn trips_can_show_an_exchange_rate(db: PgPool) {
+    use axum::{extract::Path, routing::get as route_get, Json};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let counter = lookups.clone();
+    let fake = Router::new().route(
+        "/rate/{base}/{quote}",
+        route_get(move |Path((base, quote)): Path<(String, String)>| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if base != "EUR" {
+                    return Err(StatusCode::UNPROCESSABLE_ENTITY);
+                }
+                Ok(Json(
+                    json!({ "date": "2027-05-01", "base": base, "quote": quote, "rate": 1.07 }),
+                ))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+    let places = crate::places::Places::new(None, String::new());
+    let rates = crate::rates::Rates::new(url);
+    let app = crate::router(db, "does-not-exist", true, None, places, rates);
+
+    // Off unless asked for.
+    let (ana, trip) = owner_with_trip(&app).await;
+    let rate = format!("{trip}/rate");
+    assert_eq!(get(&app, &trip, &ana).await["local_currency"], Value::Null);
+    assert_eq!(get(&app, &rate, &ana).await, Value::Null);
+    assert_eq!(lookups.load(Ordering::SeqCst), 0);
+
+    let with = |local: Value, home: Value| {
+        let mut body = lisbon();
+        body["local_currency"] = local;
+        body["home_currency"] = home;
+        let (app, trip, ana) = (app.clone(), trip.clone(), ana.clone());
+        async move { call(&app, "PUT", &trip, Some(&ana), body).await.status() }
+    };
+    for (local, home) in [
+        (json!("EUR"), Value::Null),
+        (Value::Null, json!("USD")),
+        (json!("EUR"), json!("EUR")),
+        (json!("eur"), json!("USD")),
+        (json!("../"), json!("USD")),
+    ] {
+        let status = with(local.clone(), home.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{local} {home}");
+    }
+
+    assert_eq!(with(json!("EUR"), json!("USD")).await, StatusCode::OK);
+    let detail = get(&app, &trip, &ana).await;
+    assert_eq!(detail["local_currency"], "EUR");
+    assert_eq!(detail["home_currency"], "USD");
+    for _ in 0..2 {
+        assert_eq!(
+            get(&app, &rate, &ana).await,
+            json!({ "date": "2027-05-01", "base": "EUR", "quote": "USD", "rate": 1.07 })
+        );
+    }
+    // The second one came from memory.
+    assert_eq!(lookups.load(Ordering::SeqCst), 1);
+
+    let ben = session(&sign_up(&app, "ben@example.com").await);
+    let res = call(&app, "GET", &rate, Some(&ben), Value::Null).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // A failed lookup isn't an error for the page.
+    assert_eq!(with(json!("JPY"), json!("USD")).await, StatusCode::OK);
+    assert_eq!(get(&app, &rate, &ana).await, Value::Null);
+
+    assert_eq!(with(Value::Null, Value::Null).await, StatusCode::OK);
+    assert_eq!(get(&app, &trip, &ana).await["home_currency"], Value::Null);
 }
