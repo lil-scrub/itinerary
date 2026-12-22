@@ -943,3 +943,53 @@ async fn google_addresses_are_shown_but_never_stored(db: PgPool) {
     let res = call(&app, "POST", &stops, Some(&cookie), body).await;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[sqlx::test]
+async fn google_requests_stop_at_the_daily_limit(db: PgPool) {
+    let app = app_with_places(db.clone(), fake_places().await);
+    let (cookie, trip) = owner_with_trip(&app).await;
+    let body = json!({ "day": lisbon()["start_date"], "title": "teamLab", "google_place_id": "ChIJ_team-Lab" });
+    let stops = format!("{trip}/stops");
+    call(&app, "POST", &stops, Some(&cookie), body).await;
+    let id = get(&app, &trip, &cookie).await["stops"][0]["id"].clone();
+    let address = format!("{stops}/{id}/address");
+    let used = || async {
+        sqlx::query_scalar::<_, i32>("SELECT requests FROM google_usage ORDER BY day DESC LIMIT 1")
+            .fetch_one(&db)
+            .await
+            .unwrap()
+    };
+
+    assert!(get(&app, &address, &cookie).await["address"].is_string());
+    assert_eq!(used().await, 1);
+
+    // Ten at once with five left: exactly five get through.
+    sqlx::query("UPDATE google_usage SET requests = 295")
+        .execute(&db)
+        .await
+        .unwrap();
+    let mut lookups = tokio::task::JoinSet::new();
+    for _ in 0..10 {
+        let (app, address, cookie) = (app.clone(), address.clone(), cookie.clone());
+        lookups.spawn(async move { get(&app, &address, &cookie).await["address"].is_string() });
+    }
+    let shown = lookups.join_all().await;
+    assert_eq!(shown.iter().filter(|found| **found).count(), 5);
+    assert_eq!(used().await, 300);
+
+    // Importing still works, just without Google's address.
+    let link = "https://www.google.com/maps/place/teamLab/data=!3d35.6491207!4d139.7897739";
+    let body = json!({ "link": link });
+    let res = call(&app, "POST", "/api/places", Some(&cookie), body).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["google_place_id"], Value::Null);
+    assert_eq!(used().await, 300);
+
+    // A new day starts from zero.
+    sqlx::query("UPDATE google_usage SET day = day - 1")
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(get(&app, &address, &cookie).await["address"].is_string());
+    assert_eq!(used().await, 1);
+}

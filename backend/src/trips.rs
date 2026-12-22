@@ -367,10 +367,14 @@ async fn google_address(
     .fetch_optional(&state.db)
     .await?;
     let address = match place {
-        Some(id) => state.places.address(&id).await.unwrap_or_else(|e| {
-            tracing::warn!("Google address lookup failed: {e:#}");
-            None
-        }),
+        Some(id) => state
+            .places
+            .address(&state.db, &id)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("Google address lookup failed: {e:#}");
+                None
+            }),
         None => None,
     };
     Ok(Json(json!({ "address": address })))

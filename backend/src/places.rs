@@ -4,20 +4,28 @@
 //! address. For those, with an API key, we find the place's ID and look the address up whenever
 //! it's shown. Google's terms allow storing the ID but not the address.
 
-use std::{future::Future, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
-use anyhow::Context;
+use anyhow::{bail, Context};
 use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
 use percent_encoding::percent_decode_str;
 use reqwest::{header::LOCATION, redirect::Policy, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sqlx::PgPool;
+use tokio::{sync::Semaphore, time::timeout};
 
 use crate::{auth::User, error::AppError, AppState};
 
 const MAX_HOPS: usize = 5;
 /// How far Google's match can be from the pin in the link and still be the same place.
 const MAX_METERS: f64 = 500.0;
+/// Billable requests a day for the whole site. The first 10,000 a month are free, and even a
+/// 31-day month comes to 9,300.
+const DAILY_LIMIT: i32 = 300;
+/// Lookups running at once. The rest queue, and give up after a while without costing anything.
+const AT_ONCE: usize = 2;
+const MAX_WAIT: Duration = Duration::from_secs(15);
 const NOT_A_PLACE: AppError = AppError::Client(
     StatusCode::UNPROCESSABLE_ENTITY,
     "Couldn't find a place in that link. In Google Maps, open the place, tap Share and copy the link.",
@@ -33,6 +41,7 @@ pub struct Places {
     /// Without a key, links still import but missing addresses stay missing.
     key: Option<String>,
     api_url: String,
+    queue: Arc<Semaphore>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -67,23 +76,32 @@ impl Places {
                 .expect("static client settings"),
             key,
             api_url,
+            queue: Arc::new(Semaphore::new(AT_ONCE)),
         }
     }
 
     /// The current address, or None if there's no key or Google doesn't have one.
-    pub async fn address(&self, id: &str) -> anyhow::Result<Option<String>> {
+    pub async fn address(&self, db: &PgPool, id: &str) -> anyhow::Result<Option<String>> {
         let Some(key) = &self.key else {
             return Ok(None);
         };
+        let _turn = timeout(MAX_WAIT, self.queue.acquire())
+            .await
+            .context("queue is too long")??;
         Ok(self
-            .details(key, id, "formattedAddress")
+            .details(db, key, id, "formattedAddress")
             .await?
             .formatted_address)
     }
 
     /// Asking only for IDs keeps the search free. The ID alone can't show whether it's the right
     /// place, so its location is checked against the link's.
-    async fn find_id(&self, name: &str, pin: Location) -> anyhow::Result<Option<String>> {
+    async fn find_id(
+        &self,
+        db: &PgPool,
+        name: &str,
+        pin: Location,
+    ) -> anyhow::Result<Option<String>> {
         #[derive(Deserialize)]
         struct Found {
             #[serde(default)]
@@ -96,6 +114,9 @@ impl Places {
         let Some(key) = &self.key else {
             return Ok(None);
         };
+        let _turn = timeout(MAX_WAIT, self.queue.acquire())
+            .await
+            .context("queue is too long")??;
         let found: Found = self
             .http
             .post(format!("{}/places:searchText", self.api_url))
@@ -114,13 +135,32 @@ impl Places {
         let Some(Id { id }) = found.places.into_iter().next().filter(|p| is_id(&p.id)) else {
             return Ok(None);
         };
-        let location = self.details(key, &id, "location").await?.location;
+        let location = self.details(db, key, &id, "location").await?.location;
         Ok(location
             .is_some_and(|l| meters(l, pin) <= MAX_METERS)
             .then_some(id))
     }
 
-    async fn details(&self, key: &str, id: &str, fields: &str) -> anyhow::Result<Details> {
+    /// The only billable request, so every one is counted first, even if it then fails.
+    async fn details(
+        &self,
+        db: &PgPool,
+        key: &str,
+        id: &str,
+        fields: &str,
+    ) -> anyhow::Result<Details> {
+        let counted = sqlx::query(
+            "INSERT INTO google_usage AS u (day, requests)
+             VALUES ((now() AT TIME ZONE 'utc')::date, 1)
+             ON CONFLICT (day) DO UPDATE SET requests = u.requests + 1 WHERE u.requests < $1",
+        )
+        .bind(DAILY_LIMIT)
+        .execute(db)
+        .await?
+        .rows_affected();
+        if counted == 0 {
+            bail!("reached today's limit of {DAILY_LIMIT} requests");
+        }
         let res = self
             .http
             .get(format!("{}/places/{id}", self.api_url))
@@ -180,7 +220,7 @@ async fn import(
         // The import is still useful without this, so don't fail over it.
         place.google_place_id = state
             .places
-            .find_id(&place.title, pin)
+            .find_id(&state.db, &place.title, pin)
             .await
             .unwrap_or_else(|e| {
                 tracing::warn!("Google place search failed: {e:#}");

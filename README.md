@@ -63,7 +63,9 @@ Off until `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set: in `.env` at th
 
 ## Google Maps import
 
-"Add a stop" can import a place from a Google Maps link. That works without a key, but many links have no address. To show addresses for those, set `GOOGLE_MAPS_API_KEY` in the same two `.env` files as above. In the Google Cloud console, turn on billing and "Places API (New)", restrict the key to that API, and set a daily quota to cap the cost.
+"Add a stop" can import a place from a Google Maps link. That works without a key, but many links have no address. To show addresses for those, set `GOOGLE_MAPS_API_KEY` in the same two `.env` files as above. In the Google Cloud console, turn on billing and "Places API (New)", restrict the key to that API, and set a daily quota as a backstop.
+
+Lookups go through a queue, two at a time, and stop at 300 billable requests a day (`DAILY_LIMIT` in `backend/src/places.rs`), which stays under the 10,000 a month Google gives free. After that, stops show no Google address until midnight UTC. The `google_usage` table has the daily counts.
 
 Google's terms allow storing a place's ID but not its address. So stops keep only the ID, and the address is fetched when a trip is opened and shown with a "Google Maps" credit. The terms also require the site to have a public privacy policy and terms of use that refer to Google's.
 
