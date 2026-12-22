@@ -128,14 +128,14 @@ async fn login(
     Json(body): Json<Login>,
 ) -> Result<(CookieJar, Json<User>), AppError> {
     state.attempts.check(&headers)?;
-    let row: Option<(i64, String, String, String)> =
+    let row: Option<(i64, String, String, Option<String>)> =
         sqlx::query_as("SELECT id, email, name, password_hash FROM users WHERE email = $1")
             .bind(normalize_email(&body.email).unwrap_or_default())
             .fetch_optional(&state.db)
             .await?;
 
-    // Unknown emails still pay for a hash, so timing doesn't reveal who has an account.
-    let hash = row.as_ref().map(|r| r.3.clone());
+    // Unknown emails and Google-only accounts still pay for a hash, so timing reveals nothing.
+    let hash = row.as_ref().and_then(|r| r.3.clone());
     let matches = verify_password(body.password, hash).await?;
     let (id, email, name) = match row {
         Some((id, email, name, _)) if matches => (id, email, name),
@@ -165,7 +165,7 @@ async fn me(user: User) -> Json<User> {
     Json(user)
 }
 
-async fn start_session(
+pub async fn start_session(
     state: &AppState,
     jar: CookieJar,
     user_id: i64,
@@ -212,7 +212,7 @@ fn token_hash(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
 
-fn normalize_email(raw: &str) -> Option<String> {
+pub fn normalize_email(raw: &str) -> Option<String> {
     let email = raw.trim().to_lowercase();
     let (local, domain) = email.split_once('@')?;
     let valid = !local.is_empty()

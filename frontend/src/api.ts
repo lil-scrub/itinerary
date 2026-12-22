@@ -32,4 +32,5 @@ export const signup = (body: { name: string; email: string; password: string }) 
 export const login = (body: { email: string; password: string }) =>
   request<User>('POST', '/auth/login', body)
 export const logout = () => request<void>('POST', '/auth/logout')
+export const providers = () => request<{ google: boolean }>('GET', '/auth/providers')
 export const me = () => request<User>('GET', '/auth/me')

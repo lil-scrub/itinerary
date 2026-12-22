@@ -11,6 +11,10 @@ services:
     environment:
       DATABASE_URL: postgres://app:${POSTGRES_PASSWORD}@db:5432/app
       RUST_LOG: info
+      PUBLIC_URL: https://itinerary.scottlapaglia.com
+      # From .env on the droplet. Google sign-in stays off while these are empty.
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
     depends_on:
       db:
         condition: service_healthy

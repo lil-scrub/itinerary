@@ -5,6 +5,8 @@ rust = "stable"
 [env]
 DATABASE_URL = "postgres://app:app@localhost:5602/app"
 RUST_LOG = "info,tower_http=debug"
+PUBLIC_URL = "http://localhost:5173"
+_.file = ".env" # optional and gitignored: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
 COOKIE_SECURE = "false" # local dev is plain http
 
 [tasks.install]

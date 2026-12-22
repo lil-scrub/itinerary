@@ -12,7 +12,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 
 fn app(db: PgPool) -> Router {
-    crate::router(db, "does-not-exist", true)
+    crate::router(db, "does-not-exist", true, None)
 }
 
 async fn call(
@@ -162,5 +162,150 @@ async fn repeated_attempts_are_blocked(db: PgPool) {
 #[sqlx::test]
 async fn unknown_api_paths_are_404(db: PgPool) {
     let res = call(&app(db), "GET", "/api/nope", None, Value::Null).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+/// A stand-in for Google. The authorization code picks which profile comes back.
+async fn app_with_google(db: PgPool) -> Router {
+    use axum::{
+        extract::Form,
+        http::HeaderMap,
+        routing::{get, post},
+        Json,
+    };
+    use std::collections::HashMap;
+
+    async fn token(Form(form): Form<HashMap<String, String>>) -> Result<Json<Value>, StatusCode> {
+        let ok = form["client_secret"] == "secret"
+            && form["grant_type"] == "authorization_code"
+            && form["redirect_uri"] == "https://trips.test/api/auth/google/callback"
+            && form["code_verifier"].len() == 64;
+        ok.then(|| Json(json!({ "access_token": form["code"] })))
+            .ok_or(StatusCode::BAD_REQUEST)
+    }
+    async fn userinfo(headers: HeaderMap) -> Json<Value> {
+        let token = headers[header::AUTHORIZATION].to_str().unwrap();
+        Json(match token.trim_start_matches("Bearer ") {
+            "ana" => {
+                json!({ "sub": "1", "email": "Ana@example.com", "email_verified": true, "name": "Ana G" })
+            }
+            "ana-new-email" => {
+                json!({ "sub": "1", "email": "new@example.com", "email_verified": true })
+            }
+            "other-sub" => {
+                json!({ "sub": "2", "email": "ana@example.com", "email_verified": true })
+            }
+            _ => json!({ "sub": "3", "email": "ana@example.com", "email_verified": false }),
+        })
+    }
+    let fake = Router::new()
+        .route("/token", post(token))
+        .route("/userinfo", get(userinfo));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+
+    let google = crate::google::Google {
+        client_id: "id".into(),
+        client_secret: "secret".into(),
+        redirect_uri: "https://trips.test/api/auth/google/callback".into(),
+        auth_url: "https://google.test/auth".into(),
+        token_url: format!("{base}/token"),
+        userinfo_url: format!("{base}/userinfo"),
+        http: reqwest::Client::new(),
+    };
+    crate::router(db, "does-not-exist", true, Some(google))
+}
+
+/// Goes through the redirect to Google and back, returning the callback response.
+async fn google_sign_in(app: &Router, code: &str) -> Response {
+    let res = call(app, "GET", "/api/auth/google", None, Value::Null).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let url = reqwest::Url::parse(location(&res)).unwrap();
+    let state = url.query_pairs().find(|(k, _)| k == "state").unwrap().1;
+    let path = format!("/api/auth/google/callback?code={code}&state={state}");
+    call(app, "GET", &path, Some(&session(&res)), Value::Null).await
+}
+
+fn location(res: &Response) -> &str {
+    res.headers()[header::LOCATION].to_str().unwrap()
+}
+
+fn session_cookie(res: &Response) -> Option<String> {
+    res.headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .find(|v| v.starts_with("session="))
+        .map(|v| v.split(';').next().unwrap().into())
+}
+
+#[sqlx::test]
+async fn google_creates_an_account_then_finds_it_again(db: PgPool) {
+    let app = app_with_google(db.clone()).await;
+    // The second visit has a new email but the same Google ID.
+    for code in ["ana", "ana-new-email"] {
+        let res = google_sign_in(&app, code).await;
+        assert_eq!(location(&res), "/trips");
+        let cookie = session_cookie(&res).unwrap();
+        let me = call(&app, "GET", "/api/auth/me", Some(&cookie), Value::Null).await;
+        assert_eq!(json_body(me).await["email"], "ana@example.com");
+    }
+    let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(users, 1);
+    // No password was ever set, so password login must fail cleanly.
+    let body = json!({ "email": "ana@example.com", "password": "" });
+    let res = call(&app, "POST", "/api/auth/login", None, body).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
+async fn google_takes_over_an_unverified_password_account(db: PgPool) {
+    let app = app_with_google(db).await;
+    let old = session(&sign_up(&app, "ana@example.com").await);
+    let res = google_sign_in(&app, "ana").await;
+    assert_eq!(location(&res), "/trips");
+
+    let me = call(&app, "GET", "/api/auth/me", Some(&old), Value::Null).await;
+    assert_eq!(me.status(), StatusCode::UNAUTHORIZED);
+    let body = json!({ "email": "ana@example.com", "password": "correct horse" });
+    let res = call(&app, "POST", "/api/auth/login", None, body).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
+async fn google_rejects_forged_and_untrusted_callbacks(db: PgPool) {
+    let app = app_with_google(db).await;
+    let start = call(&app, "GET", "/api/auth/google", None, Value::Null).await;
+    let flow = session(&start);
+    for (cookie, query) in [
+        (Some(flow.as_str()), "code=ana&state=forged"),
+        (Some(flow.as_str()), "code=ana"),
+        (None, "code=ana&state=forged"),
+    ] {
+        let path = format!("/api/auth/google/callback?{query}");
+        let res = call(&app, "GET", &path, cookie, Value::Null).await;
+        assert_eq!(location(&res), "/login?error=google");
+        assert!(session_cookie(&res).is_none());
+    }
+
+    google_sign_in(&app, "ana").await;
+    // Unverified email, and a different Google account claiming a linked email.
+    for code in ["unverified", "other-sub"] {
+        let res = google_sign_in(&app, code).await;
+        assert_eq!(location(&res), "/login?error=google", "{code}");
+        assert!(session_cookie(&res).is_none());
+    }
+}
+
+#[sqlx::test]
+async fn google_is_off_without_credentials(db: PgPool) {
+    let app = app(db);
+    let res = call(&app, "GET", "/api/auth/providers", None, Value::Null).await;
+    assert_eq!(json_body(res).await["google"], false);
+    let res = call(&app, "GET", "/api/auth/google", None, Value::Null).await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }

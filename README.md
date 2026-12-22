@@ -51,6 +51,13 @@ mise run dev        # Postgres, API on :3000, web on http://localhost:5173
 
 Postgres 17. Add a migration as `backend/migrations/NNNN_description.sql`; it runs on the next server start, locally and in production. Local connection: `postgres://app:app@localhost:5602/app`.
 
+## Google sign-in
+
+Off until `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set: in `.env` at the repo root for local development (gitignored), and in `~/apps/itinerary/.env` on the droplet for production. Create a "Web application" OAuth client in the [Google Cloud console](https://console.cloud.google.com/auth/clients) with these redirect URIs:
+
+- `https://itinerary.scottlapaglia.com/api/auth/google/callback`
+- `http://localhost:5173/api/auth/google/callback`
+
 ## Deployment
 
 Every push to `main` builds `ghcr.io/lil-scrub/itinerary` and deploys it to the DigitalOcean droplet, where it lives in `~/apps/itinerary`. Caddy routes `itinerary.scottlapaglia.com` to the app and handles HTTPS. The production database password is generated on first deploy and stored in `~/apps/itinerary/.env` on the droplet.

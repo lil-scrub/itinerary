@@ -10,6 +10,7 @@ use tower_http::{
 
 mod auth;
 mod error;
+mod google;
 #[cfg(test)]
 mod tests;
 
@@ -20,6 +21,7 @@ struct AppState {
     db: PgPool,
     attempts: auth::Attempts,
     secure_cookies: bool,
+    google: Option<google::Google>,
 }
 
 #[tokio::main]
@@ -41,7 +43,8 @@ async fn main() -> anyhow::Result<()> {
     let static_dir = std::env::var("STATIC_DIR").unwrap_or_else(|_| "../frontend/dist".into());
     // Secure unless explicitly turned off, which only local http development does.
     let secure_cookies = std::env::var("COOKIE_SECURE").as_deref() != Ok("false");
-    let app = router(db, &static_dir, secure_cookies).layer(TraceLayer::new_for_http());
+    let app = router(db, &static_dir, secure_cookies, google::Google::from_env()?)
+        .layer(TraceLayer::new_for_http());
 
     let port: u16 = std::env::var("PORT")
         .ok()
@@ -54,14 +57,19 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn router(db: PgPool, static_dir: &str, secure_cookies: bool) -> Router {
+fn router(
+    db: PgPool,
+    static_dir: &str,
+    secure_cookies: bool,
+    google: Option<google::Google>,
+) -> Router {
     // Client-side routes such as /login get index.html with a 200.
     let spa =
         ServeDir::new(static_dir).fallback(ServeFile::new(format!("{static_dir}/index.html")));
 
     let api = Router::new()
         .route("/health", get(health))
-        .nest("/auth", auth::routes())
+        .nest("/auth", auth::routes().merge(google::routes()))
         .fallback(|| async { AppError::Client(StatusCode::NOT_FOUND, "Not found.") });
 
     Router::new()
@@ -71,6 +79,7 @@ fn router(db: PgPool, static_dir: &str, secure_cookies: bool) -> Router {
             db,
             attempts: auth::Attempts::default(),
             secure_cookies,
+            google,
         })
 }
 

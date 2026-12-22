@@ -90,6 +90,9 @@ a { color: var(--sign); text-underline-offset: 0.2em; }
 .narrow { width: 100%; max-width: 30rem; margin: 0 auto; padding: clamp(2rem, 7vw, 4.5rem) 1.25rem; }
 .narrow h1 { margin-bottom: 1.5rem; font-size: 2.4rem; font-weight: 800; letter-spacing: -0.03em; }
 .narrow > p + .button, .narrow > p + p { margin-top: 1.25rem; }
+.google { display: flex; align-items: center; justify-content: center; gap: 0.7rem; padding: 0.75rem 1rem 0.65rem; border: 1.5px solid #71857a; border-radius: 8px; color: var(--ink); font-weight: 700; text-decoration: none; }
+.google:hover { background: #f2f6f3; }
+.or { margin: 1.25rem 0; color: var(--muted); text-align: center; }
 form { display: grid; gap: 1.25rem; }
 label { display: grid; gap: 0.35rem; font-weight: 700; }
 input { width: 100%; padding: 0.75rem 0.8rem 0.65rem; border: 1.5px solid #71857a; border-radius: 8px; background: #fff; color: inherit; font: inherit; font-weight: 400; }
