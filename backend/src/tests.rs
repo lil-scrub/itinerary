@@ -518,3 +518,94 @@ async fn trip_and_stop_input_is_validated(db: PgPool) {
     assert_eq!(res.status(), StatusCode::CONFLICT);
     assert_eq!(get(&app, &trip, &ana).await["end_date"], "2027-05-03");
 }
+
+#[sqlx::test]
+async fn stops_can_be_for_some_people_or_everyone(db: PgPool) {
+    let app = app(db);
+    let (ana, trip) = owner_with_trip(&app).await;
+    let people = format!("{trip}/people");
+    let stops = format!("{trip}/stops");
+    for name in ["Ben", "Grandad"] {
+        let res = call(&app, "POST", &people, Some(&ana), json!({ "name": name })).await;
+        assert_eq!(res.status(), StatusCode::CREATED);
+    }
+    let res = call(&app, "POST", &people, Some(&ana), json!({ "name": "ben" })).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    let detail = get(&app, &trip, &ana).await;
+    assert_eq!(detail["people"][0]["name"], "Ana");
+    let id = |i: usize| detail["people"][i]["id"].clone();
+    let (ana_id, ben, grandad) = (id(0), id(1), id(2));
+
+    let with = |title: &str, time: &str, who: Value| {
+        let mut body = stop("2027-05-01", Some(time), title);
+        body["people"] = who;
+        call(&app, "POST", &stops, Some(&ana), body)
+    };
+    with("Museum", "13:00", json!([ben, ana_id, ben])).await;
+    with("Rest", "13:30", json!([grandad])).await;
+    with("Show", "17:00", Value::Null).await;
+    assert_eq!(
+        with("Nobody", "18:00", json!([])).await.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        with("Stranger", "18:00", json!([ben, 999_999]))
+            .await
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let detail = get(&app, &trip, &ana).await;
+    let who: Vec<_> = detail["stops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["people"].clone())
+        .collect();
+    assert_eq!(who, [json!([ana_id, ben]), json!([grandad]), Value::Null]);
+
+    // Removing someone leaves their solo stop with nobody, not with everybody.
+    let path = format!("{people}/{grandad}");
+    call(&app, "DELETE", &path, Some(&ana), Value::Null).await;
+    assert_eq!(
+        get(&app, &trip, &ana).await["stops"][1]["people"],
+        json!([])
+    );
+    let path = format!("{people}/{ana_id}");
+    let res = call(&app, "DELETE", &path, Some(&ana), Value::Null).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    // Outsiders can't manage people, and can't put this trip's people on their own stops.
+    let eve = session(&sign_up(&app, "eve@example.com").await);
+    let path = format!("{people}/{ben}");
+    for (method, path) in [("POST", &people), ("PUT", &path), ("DELETE", &path)] {
+        let res = call(&app, method, path, Some(&eve), json!({ "name": "Eve" })).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{method}");
+    }
+    let eves = json_body(call(&app, "POST", "/api/trips", Some(&eve), lisbon()).await).await;
+    let mut body = stop("2027-05-01", None, "Sneaky");
+    body["people"] = json!([ben]);
+    let path = format!("/api/trips/{}/stops", eves["id"]);
+    let res = call(&app, "POST", &path, Some(&eve), body).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Changing a stop back to everyone clears the list.
+    let museum = &detail["stops"][0]["id"];
+    let mut body = stop("2027-05-01", None, "Museum");
+    body["version"] = json!(1);
+    let res = call(&app, "PUT", &format!("{stops}/{museum}"), Some(&ana), body).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let detail = get(&app, &trip, &ana).await;
+    assert!(detail["stops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|s| s["title"] != "Museum" || s["people"].is_null()));
+
+    let path = format!("{people}/{ben}");
+    let res = call(&app, "PUT", &path, Some(&ana), json!({ "name": "ANA" })).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let res = call(&app, "PUT", &path, Some(&ana), json!({ "name": "Benji" })).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+}

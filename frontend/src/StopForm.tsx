@@ -7,13 +7,20 @@ type Props = {
   days: string[]
   day: string
   stop?: api.Stop
+  people: api.Person[]
+  userId: number
+  /** Who a new stop starts out being for; null means everyone. */
+  startWith?: number[] | null
   /** Reloads the trip and returns it. */
   reload: () => Promise<api.TripDetail>
   onClose: () => void
 }
 
-export default function StopForm({ tripId, days, day, stop, reload, onClose }: Props) {
+export default function StopForm({ tripId, days, day, stop, people, userId, startWith = null, reload, onClose }: Props) {
   const [version, setVersion] = useState(stop?.version ?? 0)
+  const everyone = people.map((p) => p.id)
+  const [going, setGoing] = useState<number[]>((stop ? stop.people : startWith) ?? everyone)
+  const allGoing = everyone.every((id) => going.includes(id))
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -40,6 +47,10 @@ export default function StopForm({ tripId, days, day, stop, reload, onClose }: P
 
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
+    if (going.length === 0) {
+      setError("Pick at least one person who's going.")
+      return
+    }
     const data = new FormData(e.currentTarget)
     const field = (name: string) => String(data.get(name) ?? '')
     const input: api.StopInput = {
@@ -49,6 +60,7 @@ export default function StopForm({ tripId, days, day, stop, reload, onClose }: P
       address: field('address'),
       link: field('link'),
       notes: field('notes'),
+      people: allGoing ? null : going,
     }
     run(() => (stop ? api.updateStop(tripId, stop.id, { ...input, version }) : api.createStop(tripId, input)))
   }
@@ -87,6 +99,26 @@ export default function StopForm({ tripId, days, day, stop, reload, onClose }: P
         Notes (optional)
         <textarea name="notes" rows={3} maxLength={2000} defaultValue={stop?.notes} />
       </label>
+      {people.length > 1 && (
+        <fieldset>
+          <legend>Who's going?</legend>
+          <div className="going">
+            {people.map((p) => (
+              <label key={p.id}>
+                <input
+                  type="checkbox"
+                  checked={going.includes(p.id)}
+                  onChange={(e) => setGoing(e.target.checked ? [...going, p.id] : going.filter((id) => id !== p.id))}
+                />
+                {p.user_id === userId ? 'You' : p.name}
+              </label>
+            ))}
+          </div>
+          <button type="button" className="text-button" onClick={() => setGoing(allGoing ? [] : everyone)}>
+            {allGoing ? 'Clear all' : 'Select everyone'}
+          </button>
+        </fieldset>
+      )}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="actions">
         <button className="button" disabled={busy}>{busy ? 'Saving…' : stop ? 'Save changes' : 'Add stop'}</button>

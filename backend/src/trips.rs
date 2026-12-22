@@ -12,11 +12,17 @@ use sqlx::{PgConnection, PgPool};
 use crate::{auth::User, error::AppError, AppState};
 
 const MAX_DAYS: i64 = 90;
+const MAX_PEOPLE: i64 = 50;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list).post(create))
         .route("/{trip}", get(show).put(update).delete(remove))
+        .route("/{trip}/people", post(add_person))
+        .route(
+            "/{trip}/people/{person}",
+            put(rename_person).delete(remove_person),
+        )
         .route("/{trip}/stops", post(create_stop))
         .route("/{trip}/stops/{stop}", put(update_stop).delete(remove_stop))
 }
@@ -44,12 +50,27 @@ struct Stop {
     added_by_id: Option<i64>,
     added_by: Option<String>,
     version: i32,
+    /// Traveler IDs, or null when the whole group is going.
+    people: Option<Vec<i64>>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct Traveler {
+    id: i64,
+    name: String,
+    user_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct TravelerInput {
+    name: String,
 }
 
 #[derive(Serialize)]
 struct TripDetail {
     #[serde(flatten)]
     trip: Trip,
+    people: Vec<Traveler>,
     stops: Vec<Stop>,
 }
 
@@ -73,6 +94,8 @@ struct StopInput {
     notes: String,
     #[serde(default)]
     link: String,
+    /// Traveler IDs, or null for the whole group.
+    people: Option<Vec<i64>>,
 }
 
 #[derive(Deserialize)]
@@ -117,6 +140,12 @@ async fn create(
         .bind(user.id)
         .execute(&mut *tx)
         .await?;
+    sqlx::query("INSERT INTO travelers (trip_id, name, user_id) VALUES ($1, $2, $3)")
+        .bind(id)
+        .bind(&user.name)
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     let trip = find_trip(&state.db, id, user.id).await?;
     Ok((StatusCode::CREATED, Json(trip)))
@@ -130,14 +159,26 @@ async fn show(
     let trip = find_trip(&state.db, trip, user.id).await?;
     let stops = sqlx::query_as(
         "SELECT s.id, s.day, s.start_time, s.title, s.address, s.notes, s.link,
-                s.created_by AS added_by_id, u.name AS added_by, s.version
+                s.created_by AS added_by_id, u.name AS added_by, s.version,
+                CASE WHEN NOT s.for_everyone THEN ARRAY(
+                    SELECT traveler_id FROM stop_travelers WHERE stop_id = s.id ORDER BY 1
+                ) END AS people
          FROM stops s LEFT JOIN users u ON u.id = s.created_by
          WHERE s.trip_id = $1 ORDER BY s.day, s.start_time NULLS LAST, s.id",
     )
     .bind(trip.id)
     .fetch_all(&state.db)
     .await?;
-    Ok(Json(TripDetail { trip, stops }))
+    let people =
+        sqlx::query_as("SELECT id, name, user_id FROM travelers WHERE trip_id = $1 ORDER BY id")
+            .bind(trip.id)
+            .fetch_all(&state.db)
+            .await?;
+    Ok(Json(TripDetail {
+        trip,
+        people,
+        stops,
+    }))
 }
 
 async fn update(
@@ -207,9 +248,9 @@ async fn create_stop(
     let input = input.cleaned()?;
     let mut tx = state.db.begin().await?;
     check_day(&mut tx, trip, input.day).await?;
-    sqlx::query(
+    let stop: i64 = sqlx::query_scalar(
         "INSERT INTO stops (trip_id, day, start_time, title, address, notes, link, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
     )
     .bind(trip)
     .bind(input.day)
@@ -219,8 +260,9 @@ async fn create_stop(
     .bind(&input.notes)
     .bind(&input.link)
     .bind(user.id)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
+    set_people(&mut tx, trip, stop, input.people).await?;
     tx.commit().await?;
     Ok(StatusCode::CREATED)
 }
@@ -270,6 +312,7 @@ async fn update_stop(
             AppError::Client(StatusCode::NOT_FOUND, "This stop has been deleted.")
         });
     }
+    set_people(&mut tx, trip, stop, input.people).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -287,6 +330,127 @@ async fn remove_stop(
         .execute(&state.db)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn add_person(
+    user: User,
+    State(state): State<AppState>,
+    Path(trip): Path<i64>,
+    Json(input): Json<TravelerInput>,
+) -> Result<StatusCode, AppError> {
+    find_trip(&state.db, trip, user.id).await?;
+    let name = input.cleaned()?;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM travelers WHERE trip_id = $1")
+        .bind(trip)
+        .fetch_one(&state.db)
+        .await?;
+    if count >= MAX_PEOPLE {
+        return Err(invalid("A trip can have up to 50 people."));
+    }
+    let added = sqlx::query(
+        "INSERT INTO travelers (trip_id, name) VALUES ($1, $2)
+         ON CONFLICT (trip_id, lower(name)) DO NOTHING",
+    )
+    .bind(trip)
+    .bind(name)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+    if added == 0 {
+        return Err(name_taken());
+    }
+    Ok(StatusCode::CREATED)
+}
+
+async fn rename_person(
+    user: User,
+    State(state): State<AppState>,
+    Path((trip, person)): Path<(i64, i64)>,
+    Json(input): Json<TravelerInput>,
+) -> Result<StatusCode, AppError> {
+    find_trip(&state.db, trip, user.id).await?;
+    let name = input.cleaned()?;
+    let result = sqlx::query("UPDATE travelers SET name = $3 WHERE id = $1 AND trip_id = $2")
+        .bind(person)
+        .bind(trip)
+        .bind(name)
+        .execute(&state.db)
+        .await;
+    match result {
+        Ok(done) if done.rows_affected() == 0 => Err(AppError::Client(
+            StatusCode::NOT_FOUND,
+            "This person is no longer on the trip.",
+        )),
+        Ok(_) => Ok(StatusCode::NO_CONTENT),
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Err(name_taken()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn remove_person(
+    user: User,
+    State(state): State<AppState>,
+    Path((trip, person)): Path<(i64, i64)>,
+) -> Result<StatusCode, AppError> {
+    find_trip(&state.db, trip, user.id).await?;
+    let has_account: Option<bool> = sqlx::query_scalar(
+        "SELECT user_id IS NOT NULL FROM travelers WHERE id = $1 AND trip_id = $2",
+    )
+    .bind(person)
+    .bind(trip)
+    .fetch_optional(&state.db)
+    .await?;
+    if has_account == Some(true) {
+        return Err(AppError::Client(
+            StatusCode::CONFLICT,
+            "People who have joined with an account can't be removed here.",
+        ));
+    }
+    sqlx::query("DELETE FROM travelers WHERE id = $1 AND trip_id = $2 AND user_id IS NULL")
+        .bind(person)
+        .bind(trip)
+        .execute(&state.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_people(
+    tx: &mut PgConnection,
+    trip: i64,
+    stop: i64,
+    people: Option<Vec<i64>>,
+) -> Result<(), AppError> {
+    sqlx::query("UPDATE stops SET for_everyone = $2 WHERE id = $1")
+        .bind(stop)
+        .bind(people.is_none())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM stop_travelers WHERE stop_id = $1")
+        .bind(stop)
+        .execute(&mut *tx)
+        .await?;
+    let Some(mut people) = people else {
+        return Ok(());
+    };
+    people.sort_unstable();
+    people.dedup();
+    // Selecting from this trip's travelers keeps out IDs from other trips.
+    let added = sqlx::query(
+        "INSERT INTO stop_travelers (stop_id, traveler_id)
+         SELECT $1, id FROM travelers WHERE trip_id = $2 AND id = ANY($3)",
+    )
+    .bind(stop)
+    .bind(trip)
+    .bind(&people)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if added != people.len() as u64 {
+        return Err(invalid(
+            "Someone you picked is no longer on the trip. Check who's going and save again.",
+        ));
+    }
+    Ok(())
 }
 
 /// Every trip route goes through this. Non-members get the same 404 as a missing trip.
@@ -347,11 +511,31 @@ impl TripInput {
     }
 }
 
+impl TravelerInput {
+    fn cleaned(&self) -> Result<String, AppError> {
+        let name = text(&self.name, 60, "Keep the name under 60 characters.")?;
+        if name.is_empty() {
+            return Err(invalid("Enter a name."));
+        }
+        Ok(name)
+    }
+}
+
+fn name_taken() -> AppError {
+    AppError::Client(
+        StatusCode::CONFLICT,
+        "Someone on this trip already has that name. Add an initial or nickname.",
+    )
+}
+
 impl StopInput {
     fn cleaned(self) -> Result<Self, AppError> {
         let title = text(&self.title, 150, "Keep the title under 150 characters.")?;
         if title.is_empty() {
             return Err(invalid("Give the stop a title."));
+        }
+        if self.people.as_ref().is_some_and(Vec::is_empty) {
+            return Err(invalid("Pick at least one person."));
         }
         Ok(Self {
             title,

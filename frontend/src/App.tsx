@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import * as api from './api'
 import AuthPage from './AuthPage'
 import Landing from './Landing'
+import PeoplePage from './PeoplePage'
 import { Link, navigate, usePath } from './router'
 import { EditTrip, NewTrip } from './TripForm'
 import TripPage from './TripPage'
@@ -41,7 +42,7 @@ export default function App() {
   }, [])
 
   // Signed-in people skip the forms; signed-out people can't open trips.
-  const trip = path.match(/^\/trips\/(\d+)(\/edit)?$/)
+  const trip = path.match(/^\/trips\/(\d+)(\/edit|\/people)?$/)
   const isPrivate = path === '/trips' || path === '/trips/new' || trip !== null
   const isForm = path === '/login' || path === '/signup'
   const redirect =
@@ -83,6 +84,7 @@ export default function App() {
         if (path === '/trips') return <Trips user={session.user} />
         if (path === '/trips/new') return <NewTrip />
         const id = Number(trip![1])
+        if (trip![2] === '/people') return <PeoplePage key={id} id={id} user={session.user} />
         return trip![2] ? <EditTrip key={id} id={id} /> : <TripPage key={id} id={id} user={session.user} />
       }
       if (session.status === 'error') {

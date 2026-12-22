@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import * as api from './api'
 import { dateRange, daysBetween, longDay, shortDay, today } from './dates'
+import { names, toBlocks } from './people'
 import { Link } from './router'
 import StopForm from './StopForm'
 
@@ -10,6 +11,8 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
   const [trip, setTrip] = useState<api.TripDetail>()
   const [error, setError] = useState('')
   const [open, setOpen] = useState<Open>(null)
+  /** Whose plan to show; null is the whole group. */
+  const [person, setPerson] = useState<number | null>(null)
 
   const reload = useCallback(async () => {
     try {
@@ -50,20 +53,85 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
     )
   }
 
+  const { people } = trip
   const days = daysBetween(trip.start_date, trip.end_date)
   const now = today()
   const close = () => setOpen(null)
+  // Someone else may have removed the person being viewed.
+  const viewing = people.find((p) => p.id === person)
+  const isGroup = people.length > 1
+  const formProps = { tripId: id, days, people, userId: user.id, reload, onClose: close }
+
+  const isEditing = (s: api.Stop) => open !== null && 'editing' in open && open.editing === s.id
+  const row = (s: api.Stop, who?: string) => (
+    <StopRow key={s.id} stop={s} who={who} mine={s.added_by_id === user.id} onEdit={() => setOpen({ editing: s.id })} />
+  )
+  const rowOrForm = (s: api.Stop, who?: string) =>
+    isEditing(s) ? (
+      <li key={s.id} className="editing">
+        <StopForm {...formProps} day={s.day} stop={s} />
+      </li>
+    ) : (
+      row(s, who)
+    )
+
+  /** One person's day: their own stops with the shared ones merged in. */
+  function personDay(stops: api.Stop[], me: api.Person) {
+    const mine = stops.filter((s) => s.people === null || s.people.includes(me.id))
+    if (mine.length === 0) return null
+    return (
+      <ol className="route">
+        {mine.map((s) => {
+          const others = s.people?.filter((p) => p !== me.id)
+          if (!others) return rowOrForm(s, 'Everyone')
+          return rowOrForm(s, others.length ? `With ${names(others, people, user.id).replace(/^You/, 'you')}` : 'Solo')
+        })}
+      </ol>
+    )
+  }
+
+  /** The whole group's day: one line that branches when people do different things. */
+  function groupDay(stops: api.Stop[]) {
+    return toBlocks(stops).map((block) => {
+      if (block.kind === 'shared') {
+        return (
+          <ol className="route" key={`shared-${block.stops[0].id}`}>
+            {block.stops.map((s) => rowOrForm(s, isGroup ? 'Everyone' : undefined))}
+          </ol>
+        )
+      }
+      const editing = block.lanes.flatMap((l) => l.stops).find(isEditing)
+      const free = people.filter((p) => !block.lanes.some((l) => l.people.includes(p.id))).map((p) => p.id)
+      return (
+        <div className="split" key={`split-${block.lanes[0].stops[0].id}`}>
+          {/* Lanes are too narrow for the form, so it opens above them. */}
+          {editing && <StopForm key={editing.id} {...formProps} day={editing.day} stop={editing} />}
+          <div className="lanes">
+            {block.lanes.map((lane) => (
+              <section key={lane.key} className="lane">
+                <h3>{names(lane.people, people, user.id)}</h3>
+                <ol className="route">{lane.stops.map((s) => row(s))}</ol>
+              </section>
+            ))}
+          </div>
+          {free.length > 0 && <p className="free">Nothing planned: {names(free, people, user.id)}</p>}
+        </div>
+      )
+    })
+  }
 
   return (
     <main className="trip">
       <div className="trip-head">
-        <Link href="/trips">Your trips</Link>
         <h1>{trip.name}</h1>
         <p>
           {trip.destination && <>{trip.destination}, </>}
           {dateRange(trip.start_date, trip.end_date)}
         </p>
-        <Link href={`/trips/${id}/edit`}>Edit trip</Link>
+        <div className="actions">
+          <Link href={`/trips/${id}/people`}>{isGroup ? `Who's going (${people.length})` : 'Add people'}</Link>
+          <Link href={`/trips/${id}/edit`}>Edit trip</Link>
+        </div>
       </div>
 
       {days.length > 1 && (
@@ -79,6 +147,16 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
       {error && <p className="banner" role="alert">Couldn't get the latest changes. {error}</p>}
 
       <div className="days">
+        {isGroup && (
+          <div className="viewing" role="group" aria-label="Whose plan to show">
+            <button aria-pressed={!viewing} onClick={() => setPerson(null)}>Whole group</button>
+            {people.map((p) => (
+              <button key={p.id} aria-pressed={viewing?.id === p.id} onClick={() => setPerson(p.id)}>
+                {p.user_id === user.id ? 'You' : p.name}
+              </button>
+            ))}
+          </div>
+        )}
         {days.map((day, i) => {
           const stops = trip.stops.filter((s) => s.day === day)
           return (
@@ -86,21 +164,9 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
               <h2 id={`h-${day}`}>
                 {longDay(day)} <span>{day === now ? 'Today' : `Day ${i + 1}`}</span>
               </h2>
-              {stops.length > 0 && (
-                <ol className="route">
-                  {stops.map((s) =>
-                    open && 'editing' in open && open.editing === s.id ? (
-                      <li key={s.id} className="editing">
-                        <StopForm tripId={id} days={days} day={day} stop={s} reload={reload} onClose={close} />
-                      </li>
-                    ) : (
-                      <StopRow key={s.id} stop={s} mine={s.added_by_id === user.id} onEdit={() => setOpen({ editing: s.id })} />
-                    ),
-                  )}
-                </ol>
-              )}
+              {viewing ? personDay(stops, viewing) : groupDay(stops)}
               {open && 'adding' in open && open.adding === day ? (
-                <StopForm tripId={id} days={days} day={day} reload={reload} onClose={close} />
+                <StopForm {...formProps} day={day} startWith={viewing ? [viewing.id] : null} />
               ) : (
                 <button className="add" onClick={() => setOpen({ adding: day })} aria-label={`Add a stop on ${longDay(day)}`}>
                   Add a stop
@@ -114,12 +180,15 @@ export default function TripPage({ id, user }: { id: number; user: api.User }) {
   )
 }
 
-function StopRow({ stop, mine, onEdit }: { stop: api.Stop; mine: boolean; onEdit: () => void }) {
+type RowProps = { stop: api.Stop; who?: string; mine: boolean; onEdit: () => void }
+
+function StopRow({ stop, who, mine, onEdit }: RowProps) {
   return (
     <li>
       {stop.start_time ? <time>{stop.start_time}</time> : <span className="any">Any time</span>}
       <div>
         <strong>{stop.title}</strong>
+        {who && <span className="who">{who}</span>}
         {stop.address && (
           <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(stop.address)}`} target="_blank" rel="noreferrer">
             {stop.address}

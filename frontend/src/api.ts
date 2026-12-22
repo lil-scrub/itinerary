@@ -21,9 +21,12 @@ export type Stop = {
   added_by_id: number | null
   added_by: string | null
   version: number
+  /** Person IDs, or null when the whole group is going. */
+  people: number[] | null
 }
-export type StopInput = Pick<Stop, 'day' | 'start_time' | 'title' | 'address' | 'notes' | 'link'>
-export type TripDetail = Trip & { stops: Stop[] }
+export type Person = { id: number; name: string; user_id: number | null }
+export type StopInput = Pick<Stop, 'day' | 'start_time' | 'title' | 'address' | 'notes' | 'link' | 'people'>
+export type TripDetail = Trip & { people: Person[]; stops: Stop[] }
 
 /** Fired when the session has ended while someone was using the app. */
 export const SIGNED_OUT = 'app:signed-out'
@@ -75,3 +78,8 @@ export const createStop = (trip: number, body: StopInput) => request<void>('POST
 export const updateStop = (trip: number, stop: number, body: StopInput & { version: number }) =>
   request<void>('PUT', `/trips/${trip}/stops/${stop}`, body)
 export const deleteStop = (trip: number, stop: number) => request<void>('DELETE', `/trips/${trip}/stops/${stop}`)
+
+export const addPerson = (trip: number, name: string) => request<void>('POST', `/trips/${trip}/people`, { name })
+export const renamePerson = (trip: number, person: number, name: string) =>
+  request<void>('PUT', `/trips/${trip}/people/${person}`, { name })
+export const removePerson = (trip: number, person: number) => request<void>('DELETE', `/trips/${trip}/people/${person}`)
