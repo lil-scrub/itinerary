@@ -41,6 +41,7 @@ mise run dev        # Postgres, API on :3000, web on http://localhost:5173
 | --- | --- |
 | `mise run dev` | Start Postgres, the API and the web dev server |
 | `mise run check` | clippy, rustfmt and TypeScript checks |
+| `mise run test` | Backend tests against the local Postgres |
 | `mise run db:reset` | Wipe and restart the local database |
 | `mise run build` | Build the production Docker image locally |
 | `mise run deploy` | Push `main` and watch the deploy workflow |

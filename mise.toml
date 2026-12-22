@@ -5,6 +5,7 @@ rust = "stable"
 [env]
 DATABASE_URL = "postgres://app:app@localhost:5602/app"
 RUST_LOG = "info,tower_http=debug"
+COOKIE_SECURE = "false" # local dev is plain http
 
 [tasks.install]
 description = "Install frontend deps and fetch Rust crates"
@@ -44,6 +45,11 @@ run = [
   "cargo fmt --manifest-path backend/Cargo.toml --check",
   "npm --prefix frontend run typecheck",
 ]
+
+[tasks.test]
+description = "Run backend tests (each gets a temporary local database)"
+depends = ["db:up"]
+run = "cargo test --manifest-path backend/Cargo.toml"
 
 [tasks.build]
 description = "Build the production image locally"

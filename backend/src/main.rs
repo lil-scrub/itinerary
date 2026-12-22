@@ -1,22 +1,25 @@
 use std::net::SocketAddr;
 
-use axum::{
-    extract::State,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-    routing::get,
-    Json, Router,
-};
-use serde::Serialize;
+use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
+use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use tower_http::{
     services::{ServeDir, ServeFile},
     trace::TraceLayer,
 };
 
+mod auth;
+mod error;
+#[cfg(test)]
+mod tests;
+
+use error::AppError;
+
 #[derive(Clone)]
 struct AppState {
     db: PgPool,
+    attempts: auth::Attempts,
+    secure_cookies: bool,
 }
 
 #[tokio::main]
@@ -36,18 +39,9 @@ async fn main() -> anyhow::Result<()> {
 
     // In production the built frontend is baked into the image; in dev Vite serves it.
     let static_dir = std::env::var("STATIC_DIR").unwrap_or_else(|_| "../frontend/dist".into());
-    let spa = ServeDir::new(&static_dir)
-        .not_found_service(ServeFile::new(format!("{static_dir}/index.html")));
-
-    let api = Router::new()
-        .route("/health", get(health))
-        .route("/greeting", get(greeting));
-
-    let app = Router::new()
-        .nest("/api", api)
-        .fallback_service(spa)
-        .layer(TraceLayer::new_for_http())
-        .with_state(AppState { db });
+    // Secure unless explicitly turned off, which only local http development does.
+    let secure_cookies = std::env::var("COOKIE_SECURE").as_deref() != Ok("false");
+    let app = router(db, &static_dir, secure_cookies).layer(TraceLayer::new_for_http());
 
     let port: u16 = std::env::var("PORT")
         .ok()
@@ -60,39 +54,27 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive(Serialize)]
-struct Health {
-    status: &'static str,
+fn router(db: PgPool, static_dir: &str, secure_cookies: bool) -> Router {
+    // Client-side routes such as /login get index.html with a 200.
+    let spa =
+        ServeDir::new(static_dir).fallback(ServeFile::new(format!("{static_dir}/index.html")));
+
+    let api = Router::new()
+        .route("/health", get(health))
+        .nest("/auth", auth::routes())
+        .fallback(|| async { AppError::Client(StatusCode::NOT_FOUND, "Not found.") });
+
+    Router::new()
+        .nest("/api", api)
+        .fallback_service(spa)
+        .with_state(AppState {
+            db,
+            attempts: auth::Attempts::default(),
+            secure_cookies,
+        })
 }
 
-async fn health(State(state): State<AppState>) -> Result<Json<Health>, AppError> {
+async fn health(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
     sqlx::query("SELECT 1").execute(&state.db).await?;
-    Ok(Json(Health { status: "ok" }))
-}
-
-#[derive(Serialize)]
-struct Greeting {
-    message: String,
-}
-
-async fn greeting(State(state): State<AppState>) -> Result<Json<Greeting>, AppError> {
-    let message: String = sqlx::query_scalar("SELECT message FROM greetings ORDER BY id LIMIT 1")
-        .fetch_one(&state.db)
-        .await?;
-    Ok(Json(Greeting { message }))
-}
-
-struct AppError(anyhow::Error);
-
-impl IntoResponse for AppError {
-    fn into_response(self) -> Response {
-        tracing::error!("{:#}", self.0);
-        (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response()
-    }
-}
-
-impl<E: Into<anyhow::Error>> From<E> for AppError {
-    fn from(e: E) -> Self {
-        Self(e.into())
-    }
+    Ok(Json(json!({ "status": "ok" })))
 }
