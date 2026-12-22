@@ -24,7 +24,7 @@ export default function Landing({ signedIn }: { signedIn: boolean }) {
             <Link className="button" href="/signup">Create an account</Link>
           )}
           <p className="status">
-            Still being built: accounts work today, and trips and invites are next.
+            Still being built: you can plan your own trips today, and inviting people is next.
           </p>
         </div>
 

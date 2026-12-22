@@ -1,0 +1,401 @@
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{get, post, put},
+    Json, Router,
+};
+use chrono::{NaiveDate, NaiveTime};
+use reqwest::Url;
+use serde::{Deserialize, Serialize, Serializer};
+use sqlx::{PgConnection, PgPool};
+
+use crate::{auth::User, error::AppError, AppState};
+
+const MAX_DAYS: i64 = 90;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list).post(create))
+        .route("/{trip}", get(show).put(update).delete(remove))
+        .route("/{trip}/stops", post(create_stop))
+        .route("/{trip}/stops/{stop}", put(update_stop).delete(remove_stop))
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct Trip {
+    id: i64,
+    name: String,
+    destination: String,
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+    role: String,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct Stop {
+    id: i64,
+    day: NaiveDate,
+    #[serde(serialize_with = "hours_minutes")]
+    start_time: Option<NaiveTime>,
+    title: String,
+    address: String,
+    notes: String,
+    link: String,
+    added_by_id: Option<i64>,
+    added_by: Option<String>,
+    version: i32,
+}
+
+#[derive(Serialize)]
+struct TripDetail {
+    #[serde(flatten)]
+    trip: Trip,
+    stops: Vec<Stop>,
+}
+
+#[derive(Deserialize)]
+struct TripInput {
+    name: String,
+    #[serde(default)]
+    destination: String,
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+}
+
+#[derive(Deserialize)]
+struct StopInput {
+    day: NaiveDate,
+    start_time: Option<NaiveTime>,
+    title: String,
+    #[serde(default)]
+    address: String,
+    #[serde(default)]
+    notes: String,
+    #[serde(default)]
+    link: String,
+}
+
+#[derive(Deserialize)]
+struct StopUpdate {
+    /// The version the editor started from.
+    version: i32,
+    #[serde(flatten)]
+    stop: StopInput,
+}
+
+async fn list(user: User, State(state): State<AppState>) -> Result<Json<Vec<Trip>>, AppError> {
+    let trips = sqlx::query_as(
+        "SELECT t.id, t.name, t.destination, t.start_date, t.end_date, m.role
+         FROM trips t JOIN trip_members m ON m.trip_id = t.id
+         WHERE m.user_id = $1 ORDER BY t.start_date, t.id",
+    )
+    .bind(user.id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(trips))
+}
+
+async fn create(
+    user: User,
+    State(state): State<AppState>,
+    Json(input): Json<TripInput>,
+) -> Result<(StatusCode, Json<Trip>), AppError> {
+    let input = input.cleaned()?;
+    let mut tx = state.db.begin().await?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO trips (name, destination, start_date, end_date)
+         VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(&input.name)
+    .bind(&input.destination)
+    .bind(input.start_date)
+    .bind(input.end_date)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("INSERT INTO trip_members (trip_id, user_id, role) VALUES ($1, $2, 'owner')")
+        .bind(id)
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let trip = find_trip(&state.db, id, user.id).await?;
+    Ok((StatusCode::CREATED, Json(trip)))
+}
+
+async fn show(
+    user: User,
+    State(state): State<AppState>,
+    Path(trip): Path<i64>,
+) -> Result<Json<TripDetail>, AppError> {
+    let trip = find_trip(&state.db, trip, user.id).await?;
+    let stops = sqlx::query_as(
+        "SELECT s.id, s.day, s.start_time, s.title, s.address, s.notes, s.link,
+                s.created_by AS added_by_id, u.name AS added_by, s.version
+         FROM stops s LEFT JOIN users u ON u.id = s.created_by
+         WHERE s.trip_id = $1 ORDER BY s.day, s.start_time NULLS LAST, s.id",
+    )
+    .bind(trip.id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(TripDetail { trip, stops }))
+}
+
+async fn update(
+    user: User,
+    State(state): State<AppState>,
+    Path(trip): Path<i64>,
+    Json(input): Json<TripInput>,
+) -> Result<Json<Trip>, AppError> {
+    find_trip(&state.db, trip, user.id).await?;
+    let input = input.cleaned()?;
+    let mut tx = state.db.begin().await?;
+    // Updating locks the trip row, so no stop can be added to a removed day meanwhile.
+    sqlx::query(
+        "UPDATE trips SET name = $2, destination = $3, start_date = $4, end_date = $5
+         WHERE id = $1",
+    )
+    .bind(trip)
+    .bind(&input.name)
+    .bind(&input.destination)
+    .bind(input.start_date)
+    .bind(input.end_date)
+    .execute(&mut *tx)
+    .await?;
+    let stranded: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM stops WHERE trip_id = $1 AND day NOT BETWEEN $2 AND $3)",
+    )
+    .bind(trip)
+    .bind(input.start_date)
+    .bind(input.end_date)
+    .fetch_one(&mut *tx)
+    .await?;
+    if stranded {
+        return Err(AppError::Client(
+            StatusCode::CONFLICT,
+            "Some stops are on days outside the new dates. Move or delete those stops first.",
+        ));
+    }
+    tx.commit().await?;
+    Ok(Json(find_trip(&state.db, trip, user.id).await?))
+}
+
+async fn remove(
+    user: User,
+    State(state): State<AppState>,
+    Path(trip): Path<i64>,
+) -> Result<StatusCode, AppError> {
+    if find_trip(&state.db, trip, user.id).await?.role != "owner" {
+        return Err(AppError::Client(
+            StatusCode::FORBIDDEN,
+            "Only the trip's owner can delete it.",
+        ));
+    }
+    sqlx::query("DELETE FROM trips WHERE id = $1")
+        .bind(trip)
+        .execute(&state.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn create_stop(
+    user: User,
+    State(state): State<AppState>,
+    Path(trip): Path<i64>,
+    Json(input): Json<StopInput>,
+) -> Result<StatusCode, AppError> {
+    find_trip(&state.db, trip, user.id).await?;
+    let input = input.cleaned()?;
+    let mut tx = state.db.begin().await?;
+    check_day(&mut tx, trip, input.day).await?;
+    sqlx::query(
+        "INSERT INTO stops (trip_id, day, start_time, title, address, notes, link, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(trip)
+    .bind(input.day)
+    .bind(input.start_time)
+    .bind(&input.title)
+    .bind(&input.address)
+    .bind(&input.notes)
+    .bind(&input.link)
+    .bind(user.id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::CREATED)
+}
+
+async fn update_stop(
+    user: User,
+    State(state): State<AppState>,
+    Path((trip, stop)): Path<(i64, i64)>,
+    Json(input): Json<StopUpdate>,
+) -> Result<StatusCode, AppError> {
+    find_trip(&state.db, trip, user.id).await?;
+    let version = input.version;
+    let input = input.stop.cleaned()?;
+    let mut tx = state.db.begin().await?;
+    check_day(&mut tx, trip, input.day).await?;
+    let updated = sqlx::query(
+        "UPDATE stops SET day = $4, start_time = $5, title = $6, address = $7, notes = $8,
+                link = $9, version = version + 1
+         WHERE id = $1 AND trip_id = $2 AND version = $3",
+    )
+    .bind(stop)
+    .bind(trip)
+    .bind(version)
+    .bind(input.day)
+    .bind(input.start_time)
+    .bind(&input.title)
+    .bind(&input.address)
+    .bind(&input.notes)
+    .bind(&input.link)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM stops WHERE id = $1 AND trip_id = $2)",
+        )
+        .bind(stop)
+        .bind(trip)
+        .fetch_one(&mut *tx)
+        .await?;
+        return Err(if exists {
+            AppError::Client(
+                StatusCode::CONFLICT,
+                "This stop was changed while you were editing. Save again to keep your version, or cancel to see the other one.",
+            )
+        } else {
+            AppError::Client(StatusCode::NOT_FOUND, "This stop has been deleted.")
+        });
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_stop(
+    user: User,
+    State(state): State<AppState>,
+    Path((trip, stop)): Path<(i64, i64)>,
+) -> Result<StatusCode, AppError> {
+    find_trip(&state.db, trip, user.id).await?;
+    // Deleting something already gone is fine: the result is what they asked for.
+    sqlx::query("DELETE FROM stops WHERE id = $1 AND trip_id = $2")
+        .bind(stop)
+        .bind(trip)
+        .execute(&state.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Every trip route goes through this. Non-members get the same 404 as a missing trip.
+async fn find_trip(db: &PgPool, trip: i64, user: i64) -> Result<Trip, AppError> {
+    sqlx::query_as(
+        "SELECT t.id, t.name, t.destination, t.start_date, t.end_date, m.role
+         FROM trips t JOIN trip_members m ON m.trip_id = t.id
+         WHERE t.id = $1 AND m.user_id = $2",
+    )
+    .bind(trip)
+    .bind(user)
+    .fetch_optional(db)
+    .await?
+    .ok_or(AppError::Client(
+        StatusCode::NOT_FOUND,
+        "This trip doesn't exist, or you're not on it.",
+    ))
+}
+
+/// Locks the trip's dates until the transaction ends.
+async fn check_day(tx: &mut PgConnection, trip: i64, day: NaiveDate) -> Result<(), AppError> {
+    let inside: Option<bool> = sqlx::query_scalar(
+        "SELECT $2 BETWEEN start_date AND end_date FROM trips WHERE id = $1 FOR SHARE",
+    )
+    .bind(trip)
+    .bind(day)
+    .fetch_optional(tx)
+    .await?;
+    match inside {
+        Some(true) => Ok(()),
+        _ => Err(invalid("Pick a day within the trip's dates.")),
+    }
+}
+
+impl TripInput {
+    fn cleaned(self) -> Result<Self, AppError> {
+        let name = text(&self.name, 100, "Keep the trip name under 100 characters.")?;
+        if name.is_empty() {
+            return Err(invalid("Give the trip a name."));
+        }
+        let destination = text(
+            &self.destination,
+            100,
+            "Keep the destination under 100 characters.",
+        )?;
+        let days = (self.end_date - self.start_date).num_days() + 1;
+        if days < 1 {
+            return Err(invalid("The last day can't be before the first day."));
+        }
+        if days > MAX_DAYS {
+            return Err(invalid("Trips can be up to 90 days long."));
+        }
+        Ok(Self {
+            name,
+            destination,
+            ..self
+        })
+    }
+}
+
+impl StopInput {
+    fn cleaned(self) -> Result<Self, AppError> {
+        let title = text(&self.title, 150, "Keep the title under 150 characters.")?;
+        if title.is_empty() {
+            return Err(invalid("Give the stop a title."));
+        }
+        Ok(Self {
+            title,
+            address: text(&self.address, 300, "Keep the address under 300 characters.")?,
+            notes: text(&self.notes, 2000, "Keep the notes under 2,000 characters.")?,
+            link: clean_link(&self.link)?,
+            ..self
+        })
+    }
+}
+
+fn text(raw: &str, max: usize, too_long: &'static str) -> Result<String, AppError> {
+    let value = raw.trim();
+    if value.chars().count() > max {
+        return Err(invalid(too_long));
+    }
+    // Postgres text can't hold NUL.
+    Ok(value.replace('\0', ""))
+}
+
+/// Only web links: a `javascript:` link would run code for everyone on the trip.
+fn clean_link(raw: &str) -> Result<String, AppError> {
+    let raw = text(raw, 1000, "That link is too long.")?;
+    if raw.is_empty() {
+        return Ok(raw);
+    }
+    let full = if raw.contains("://") {
+        raw
+    } else {
+        format!("https://{raw}")
+    };
+    match Url::parse(&full) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => Ok(url.into()),
+        _ => Err(invalid("Enter a web link, like https://example.com.")),
+    }
+}
+
+fn invalid(message: &'static str) -> AppError {
+    AppError::Client(StatusCode::UNPROCESSABLE_ENTITY, message)
+}
+
+fn hours_minutes<S: Serializer>(time: &Option<NaiveTime>, s: S) -> Result<S::Ok, S::Error> {
+    match time {
+        Some(t) => s.serialize_some(&t.format("%H:%M").to_string()),
+        None => s.serialize_none(),
+    }
+}

@@ -1,5 +1,33 @@
 export type User = { id: number; email: string; name: string }
 
+export type Trip = {
+  id: number
+  name: string
+  destination: string
+  start_date: string
+  end_date: string
+  role: 'owner' | 'member'
+}
+export type TripInput = Pick<Trip, 'name' | 'destination' | 'start_date' | 'end_date'>
+
+export type Stop = {
+  id: number
+  day: string
+  start_time: string | null
+  title: string
+  address: string
+  notes: string
+  link: string
+  added_by_id: number | null
+  added_by: string | null
+  version: number
+}
+export type StopInput = Pick<Stop, 'day' | 'start_time' | 'title' | 'address' | 'notes' | 'link'>
+export type TripDetail = Trip & { stops: Stop[] }
+
+/** Fired when the session has ended while someone was using the app. */
+export const SIGNED_OUT = 'app:signed-out'
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -21,10 +49,12 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     throw new ApiError(0, "Can't reach the server. Check your connection and try again.")
   }
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/auth/')) window.dispatchEvent(new Event(SIGNED_OUT))
     const data = await res.json().catch(() => null)
     throw new ApiError(res.status, data?.error ?? 'Something went wrong. Please try again.')
   }
-  return res.status === 204 ? (undefined as T) : res.json()
+  const text = await res.text()
+  return (text ? JSON.parse(text) : undefined) as T
 }
 
 export const signup = (body: { name: string; email: string; password: string }) =>
@@ -34,3 +64,14 @@ export const login = (body: { email: string; password: string }) =>
 export const logout = () => request<void>('POST', '/auth/logout')
 export const providers = () => request<{ google: boolean }>('GET', '/auth/providers')
 export const me = () => request<User>('GET', '/auth/me')
+
+export const listTrips = () => request<Trip[]>('GET', '/trips')
+export const createTrip = (body: TripInput) => request<Trip>('POST', '/trips', body)
+export const getTrip = (id: number) => request<TripDetail>('GET', `/trips/${id}`)
+export const updateTrip = (id: number, body: TripInput) => request<Trip>('PUT', `/trips/${id}`, body)
+export const deleteTrip = (id: number) => request<void>('DELETE', `/trips/${id}`)
+
+export const createStop = (trip: number, body: StopInput) => request<void>('POST', `/trips/${trip}/stops`, body)
+export const updateStop = (trip: number, stop: number, body: StopInput & { version: number }) =>
+  request<void>('PUT', `/trips/${trip}/stops/${stop}`, body)
+export const deleteStop = (trip: number, stop: number) => request<void>('DELETE', `/trips/${trip}/stops/${stop}`)

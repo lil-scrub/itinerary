@@ -21,9 +21,9 @@
 body { margin: 0; }
 #root { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
 main { flex: 1; }
-h1, h2, h3, p, ol, figure { margin: 0; }
+h1, h2, h3, p, ol, ul, figure { margin: 0; }
 h1, h2, h3 { line-height: 1.1; text-wrap: balance; }
-ol { padding: 0; list-style: none; }
+ol, ul { padding: 0; list-style: none; }
 a { color: var(--sign); text-underline-offset: 0.2em; }
 :focus-visible { outline: 3px solid var(--sign); outline-offset: 3px; border-radius: 4px; }
 
@@ -71,8 +71,8 @@ a { color: var(--sign); text-underline-offset: 0.2em; }
 .route { padding: 0.6rem 1.5rem; }
 .route li { position: relative; display: grid; grid-template-columns: 3.2rem minmax(0, 1fr) auto; column-gap: 2.6rem; padding: 0.7rem 0; }
 .route time { font-weight: 700; font-variant-numeric: tabular-nums; }
-.route div { display: flex; flex-direction: column; line-height: 1.35; }
-.route div span, .by { color: var(--muted); font-size: 0.92rem; }
+.route li > div { display: flex; flex-direction: column; line-height: 1.35; }
+.route li > div > span, .by { color: var(--muted); font-size: 0.92rem; }
 .by { margin-left: -1.6rem; }
 /* The route line, with a stop marker on each row. */
 .route li::before { content: ''; position: absolute; left: 4.2rem; top: 0; bottom: 0; width: 6px; background: var(--route); }
@@ -95,12 +95,61 @@ a { color: var(--sign); text-underline-offset: 0.2em; }
 .or { margin: 1.25rem 0; color: var(--muted); text-align: center; }
 form { display: grid; gap: 1.25rem; }
 label { display: grid; gap: 0.35rem; font-weight: 700; }
-input { width: 100%; padding: 0.75rem 0.8rem 0.65rem; border: 1.5px solid #71857a; border-radius: 8px; background: #fff; color: inherit; font: inherit; font-weight: 400; }
-input:focus-visible { outline-offset: 0; border-radius: 8px; }
+input, select, textarea { width: 100%; padding: 0.75rem 0.8rem 0.65rem; border: 1.5px solid #71857a; border-radius: 8px; background: #fff; color: inherit; font: inherit; font-weight: 400; }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offset: 0; border-radius: 8px; }
 small { color: var(--muted); font-size: 0.9rem; font-weight: 400; }
 .error { color: var(--error); font-weight: 600; }
 .empty { padding: 1.5rem; border-radius: 10px; background: var(--land); }
 .swap { margin-top: 1.5rem; }
+
+textarea { resize: vertical; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+.pair > * { min-width: 0; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.5rem; }
+.danger { margin-top: 3rem; }
+.danger .text-button, .delete { color: var(--error); }
+
+/* Trips */
+.page { width: 100%; max-width: 48rem; margin: 0 auto; padding: clamp(2rem, 6vw, 4rem) 1.25rem; }
+.page h1, .trip-head h1 { font-size: clamp(2.2rem, 6vw, 3.25rem); font-weight: 800; letter-spacing: -0.03em; overflow-wrap: anywhere; }
+.page > h1 + p { margin: 1rem 0 1.5rem; }
+.page h2 { margin-top: 3rem; font-size: 1.4rem; }
+.page-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1.75rem; }
+.signed-in { margin-top: 3rem; color: var(--muted); font-size: 0.95rem; overflow-wrap: anywhere; }
+.empty .button { margin-top: 1.25rem; }
+.trips { border-top: 1px solid var(--line); }
+.page h2 + .trips { margin-top: 1rem; }
+.trips a { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 1.5rem; padding: 1.1rem 0.75rem 1rem; border-bottom: 1px solid var(--line); color: var(--ink); text-decoration: none; }
+.trips a:hover { background: var(--land); }
+.trips strong { font-size: 1.25rem; overflow-wrap: anywhere; }
+.trips span { grid-column: 1; color: var(--muted); overflow-wrap: anywhere; }
+.trips .dates { grid-area: 1 / 2 / span 2; align-self: center; }
+
+.trip-head { padding: clamp(1.5rem, 4vw, 2.5rem) max(1.25rem, calc((100% - 48rem) / 2 + 1.25rem)); background: var(--land); }
+.trip-head h1 { margin: 0.75rem 0 0.5rem; }
+.trip-head p { margin-bottom: 0.75rem; font-size: 1.15rem; }
+.day-nav { position: sticky; top: 0; z-index: 1; display: flex; gap: 0.25rem; overflow-x: auto; padding: 0.5rem max(0.75rem, calc((100% - 48rem) / 2 + 0.6rem)); background: var(--sign); }
+.day-nav a { flex: none; padding: 0.5rem 0.7rem 0.4rem; border-radius: 6px; color: #fff; font-weight: 600; text-decoration: none; }
+.day-nav a:hover { background: var(--sign-dark); }
+.day-nav a[aria-current] { background: var(--route); color: var(--ink); }
+.day-nav a:focus-visible { outline-color: #fff; outline-offset: -3px; }
+.days { max-width: 48rem; margin: 0 auto; padding: 0 1.25rem 3rem; }
+.days section { padding-top: 2.5rem; scroll-margin-top: 2.5rem; }
+.days h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.75rem; font-size: 1.6rem; letter-spacing: -0.02em; }
+.days h2 span { color: var(--muted); font-size: 1rem; font-weight: 400; letter-spacing: 0; }
+.days .route { padding: 0.75rem 0 0; }
+.route li > div > * { overflow-wrap: anywhere; }
+.route li > div > a { font-size: 0.95rem; }
+.route .notes { white-space: pre-line; }
+.route .any { color: var(--muted); font-size: 0.85rem; line-height: 1.2; }
+.route li > .text-button { align-self: start; margin-left: -1.6rem; padding: 0.1rem 0 0.5rem; }
+.route .editing { display: block; }
+.route .editing::before, .route .editing::after { content: none; }
+.route li:only-child::before { content: none; }
+.stop-form { margin: 1rem 0; padding: 1.25rem; border-radius: 12px; background: var(--land); }
+.stop-form small { color: var(--ink); }
+.add { margin-top: 1rem; padding: 0.6rem 1rem 0.5rem; border: 1.5px solid var(--sign); border-radius: 8px; background: #fff; color: var(--sign); font: inherit; font-weight: 700; cursor: pointer; }
+.add:hover { background: var(--land); }
 
 @media (max-width: 860px) {
   .hero { grid-template-columns: minmax(0, 1fr); background: linear-gradient(176deg, var(--land) 0 58%, var(--water) 58.1%); }
@@ -110,6 +159,8 @@ small { color: var(--muted); font-size: 0.9rem; font-weight: 400; }
 @media (max-width: 520px) {
   .bar nav { gap: 0.9rem; font-size: 0.95rem; }
   .route, .day figcaption { padding-inline: 1.1rem; }
-  .route li { grid-template-columns: 3.2rem minmax(0, 1fr); }
+  .day .route li { grid-template-columns: 3.2rem minmax(0, 1fr); }
+  .trips a { grid-template-columns: minmax(0, 1fr); }
+  .trips .dates { grid-area: auto; justify-self: start; }
   .by { grid-column: 2; margin-left: 0; }
 }

@@ -3,6 +3,8 @@ import * as api from './api'
 import AuthPage from './AuthPage'
 import Landing from './Landing'
 import { Link, navigate, usePath } from './router'
+import { EditTrip, NewTrip } from './TripForm'
+import TripPage from './TripPage'
 import Trips from './Trips'
 
 const REPO_URL = 'https://github.com/lil-scrub/itinerary'
@@ -12,6 +14,7 @@ const TITLES: Record<string, string> = {
   '/signup': 'Create an account · Itinerary',
   '/login': 'Log in · Itinerary',
   '/trips': 'Your trips · Itinerary',
+  '/trips/new': 'Plan a trip · Itinerary',
 }
 
 type Session = { status: 'loading' | 'out' } | { status: 'error'; message: string } | { status: 'in'; user: api.User }
@@ -31,17 +34,25 @@ export default function App() {
       )
   }
   useEffect(loadSession, [])
+  useEffect(() => {
+    const signedOut = () => setSession({ status: 'out' })
+    window.addEventListener(api.SIGNED_OUT, signedOut)
+    return () => window.removeEventListener(api.SIGNED_OUT, signedOut)
+  }, [])
 
   // Signed-in people skip the forms; signed-out people can't open trips.
+  const trip = path.match(/^\/trips\/(\d+)(\/edit)?$/)
+  const isPrivate = path === '/trips' || path === '/trips/new' || trip !== null
   const isForm = path === '/login' || path === '/signup'
   const redirect =
-    session.status === 'in' && isForm ? '/trips' : session.status === 'out' && path === '/trips' ? '/login' : null
+    session.status === 'in' && isForm ? '/trips' : session.status === 'out' && isPrivate ? '/login' : null
   useEffect(() => {
     if (redirect) navigate(redirect, { replace: true })
   }, [redirect])
 
   useEffect(() => {
-    document.title = TITLES[path] ?? 'Page not found · Itinerary'
+    // Trip pages set their own title once the trip loads.
+    document.title = TITLES[path] ?? (path.startsWith('/trips/') ? 'Itinerary' : 'Page not found · Itinerary')
   }, [path])
 
   async function logOut() {
@@ -67,8 +78,13 @@ export default function App() {
         />
       )
     }
-    if (path === '/trips') {
-      if (session.status === 'in') return <Trips user={session.user} />
+    if (isPrivate) {
+      if (session.status === 'in') {
+        if (path === '/trips') return <Trips user={session.user} />
+        if (path === '/trips/new') return <NewTrip />
+        const id = Number(trip![1])
+        return trip![2] ? <EditTrip key={id} id={id} /> : <TripPage key={id} id={id} user={session.user} />
+      }
       if (session.status === 'error') {
         return (
           <main className="narrow">

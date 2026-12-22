@@ -309,3 +309,212 @@ async fn google_is_off_without_credentials(db: PgPool) {
     let res = call(&app, "GET", "/api/auth/google", None, Value::Null).await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
+
+fn lisbon() -> Value {
+    json!({ "name": " Lisbon ", "destination": "Portugal", "start_date": "2027-05-01", "end_date": "2027-05-03" })
+}
+
+fn stop(day: &str, time: Option<&str>, title: &str) -> Value {
+    json!({ "day": day, "start_time": time, "title": title })
+}
+
+/// Signs up and creates a trip. Returns the session cookie and the trip's path.
+async fn owner_with_trip(app: &Router) -> (String, String) {
+    let cookie = session(&sign_up(app, "ana@example.com").await);
+    let res = call(app, "POST", "/api/trips", Some(&cookie), lisbon()).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let trip = json_body(res).await;
+    assert_eq!(trip["name"], "Lisbon");
+    (cookie, format!("/api/trips/{}", trip["id"]))
+}
+
+async fn get(app: &Router, path: &str, cookie: &str) -> Value {
+    json_body(call(app, "GET", path, Some(cookie), Value::Null).await).await
+}
+
+#[sqlx::test]
+async fn stops_are_ordered_by_day_then_time(db: PgPool) {
+    let app = app(db);
+    let (ana, trip) = owner_with_trip(&app).await;
+    let stops = format!("{trip}/stops");
+    for body in [
+        stop("2027-05-02", Some("09:00"), "third"),
+        stop("2027-05-01", None, "second, any time"),
+        stop("2027-05-01", Some("20:15"), "first"),
+    ] {
+        let res = call(&app, "POST", &stops, Some(&ana), body).await;
+        assert_eq!(res.status(), StatusCode::CREATED);
+    }
+    let detail = get(&app, &trip, &ana).await;
+    let titles: Vec<_> = detail["stops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| &s["title"])
+        .collect();
+    assert_eq!(titles, ["first", "second, any time", "third"]);
+    assert_eq!(detail["stops"][0]["start_time"], "20:15");
+    assert_eq!(detail["stops"][1]["start_time"], Value::Null);
+    assert_eq!(detail["stops"][0]["added_by"], "Ana");
+    assert_eq!(
+        get(&app, "/api/trips", &ana)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[sqlx::test]
+async fn outsiders_cannot_see_or_touch_a_trip(db: PgPool) {
+    let app = app(db);
+    let (ana, trip) = owner_with_trip(&app).await;
+    let stops = format!("{trip}/stops");
+    let body = stop("2027-05-01", None, "Museum");
+    call(&app, "POST", &stops, Some(&ana), body.clone()).await;
+    let id = get(&app, &trip, &ana).await["stops"][0]["id"].clone();
+    let stop_path = format!("{stops}/{id}");
+    let mut edit = body.clone();
+    edit["version"] = json!(1);
+
+    let eve = session(&sign_up(&app, "eve@example.com").await);
+    let eves = json_body(call(&app, "POST", "/api/trips", Some(&eve), lisbon()).await).await;
+    // Going through your own trip doesn't reach someone else's stop either.
+    let sideways = format!("/api/trips/{}/stops/{id}", eves["id"]);
+    for (method, path, body) in [
+        ("GET", &trip, Value::Null),
+        ("PUT", &trip, lisbon()),
+        ("DELETE", &trip, Value::Null),
+        ("POST", &stops, body),
+        ("PUT", &stop_path, edit.clone()),
+        ("DELETE", &stop_path, Value::Null),
+        ("PUT", &sideways, edit),
+    ] {
+        let res = call(&app, method, path, Some(&eve), body.clone()).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{method} {path}");
+        let res = call(&app, method, path, None, body).await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{method} {path}");
+    }
+    call(&app, "DELETE", &sideways, Some(&eve), Value::Null).await;
+    assert_eq!(
+        get(&app, &trip, &ana).await["stops"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        get(&app, "/api/trips", &eve)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[sqlx::test]
+async fn members_can_edit_but_only_the_owner_deletes(db: PgPool) {
+    let app = app(db.clone());
+    let (ana, trip) = owner_with_trip(&app).await;
+    let ben = session(&sign_up(&app, "ben@example.com").await);
+    sqlx::query(
+        "INSERT INTO trip_members (trip_id, user_id, role)
+         SELECT t.id, u.id, 'member' FROM trips t, users u WHERE u.email = 'ben@example.com'",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let body = stop("2027-05-01", None, "Beach");
+    let res = call(&app, "POST", &format!("{trip}/stops"), Some(&ben), body).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let res = call(&app, "DELETE", &trip, Some(&ben), Value::Null).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = call(&app, "DELETE", &trip, Some(&ana), Value::Null).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let res = call(&app, "GET", &trip, Some(&ana), Value::Null).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn stale_edits_do_not_overwrite_newer_ones(db: PgPool) {
+    let app = app(db);
+    let (ana, trip) = owner_with_trip(&app).await;
+    let stops = format!("{trip}/stops");
+    call(
+        &app,
+        "POST",
+        &stops,
+        Some(&ana),
+        stop("2027-05-01", None, "Museum"),
+    )
+    .await;
+    let id = get(&app, &trip, &ana).await["stops"][0]["id"].clone();
+    let path = format!("{stops}/{id}");
+    let edit = |title: &str, version: i32| {
+        let mut body = stop("2027-05-03", Some("10:00"), title);
+        body["version"] = json!(version);
+        call(&app, "PUT", &path, Some(&ana), body)
+    };
+    assert_eq!(edit("Mine", 1).await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(edit("Stale", 1).await.status(), StatusCode::CONFLICT);
+    let saved = get(&app, &trip, &ana).await["stops"][0].clone();
+    assert_eq!(
+        (&saved["title"], &saved["day"]),
+        (&json!("Mine"), &json!("2027-05-03"))
+    );
+
+    let res = call(&app, "DELETE", &path, Some(&ana), Value::Null).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(edit("Gone", 2).await.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn trip_and_stop_input_is_validated(db: PgPool) {
+    let app = app(db);
+    let (ana, trip) = owner_with_trip(&app).await;
+    for (key, value) in [
+        ("name", " "),
+        ("end_date", "2027-04-30"),
+        ("end_date", "2027-09-01"),
+    ] {
+        let mut body = lisbon();
+        body[key] = json!(value);
+        let res = call(&app, "POST", "/api/trips", Some(&ana), body).await;
+        assert_eq!(
+            res.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{key} {value}"
+        );
+    }
+    let stops = format!("{trip}/stops");
+    for (key, value) in [
+        ("title", ""),
+        ("day", "2027-05-04"),
+        ("link", "javascript:alert(1)"),
+        ("link", "javascript://x/%0aalert(1)"),
+    ] {
+        let mut body = stop("2027-05-01", None, "Museum");
+        body[key] = json!(value);
+        let res = call(&app, "POST", &stops, Some(&ana), body).await;
+        assert_eq!(
+            res.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{key} {value}"
+        );
+    }
+    let mut body = stop("2027-05-03", None, "Museum");
+    body["link"] = json!("example.com/tickets");
+    call(&app, "POST", &stops, Some(&ana), body).await;
+    let detail = get(&app, &trip, &ana).await;
+    assert_eq!(detail["stops"][0]["link"], "https://example.com/tickets");
+
+    // Shortening the trip would strand the stop on May 3, so nothing changes.
+    let mut shorter = lisbon();
+    shorter["end_date"] = json!("2027-05-02");
+    let res = call(&app, "PUT", &trip, Some(&ana), shorter).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(get(&app, &trip, &ana).await["end_date"], "2027-05-03");
+}

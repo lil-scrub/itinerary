@@ -13,6 +13,7 @@ mod error;
 mod google;
 #[cfg(test)]
 mod tests;
+mod trips;
 
 use error::AppError;
 
@@ -70,6 +71,7 @@ fn router(
     let api = Router::new()
         .route("/health", get(health))
         .nest("/auth", auth::routes().merge(google::routes()))
+        .nest("/trips", trips::routes())
         .fallback(|| async { AppError::Client(StatusCode::NOT_FOUND, "Not found.") });
 
     Router::new()
