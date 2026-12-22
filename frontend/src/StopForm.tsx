@@ -2,7 +2,6 @@ import { useState, type FormEvent } from 'react'
 import * as api from './api'
 import { longDay } from './dates'
 import { endTime, formatDuration } from './schedule'
-import TimePicker from './TimePicker'
 
 type Props = {
   tripId: number
@@ -153,7 +152,10 @@ export default function StopForm({ tripId, days, day, stop, people, userId, star
         </select>
       </label>
       <div className="pair">
-        <TimePicker value={time} onChange={setTime} />
+        <label>
+          Time
+          <input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
+        </label>
         <fieldset aria-describedby="ends">
           <legend>How long?</legend>
           <div className="duration">

@@ -156,16 +156,6 @@ textarea { resize: vertical; }
 .import .button:disabled { cursor: default; }
 .stop-form small.error { color: var(--error); font-weight: 600; }
 .duration { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; align-items: center; gap: 0.5rem; margin-top: 0.35rem; }
-.time-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.75rem; margin-top: 0.35rem; }
-/* The browser's own picker button, where there is one, would be a second way to do the same thing. */
-.time-field input::-webkit-calendar-picker-indicator { display: none; }
-.time-choices { display: grid; gap: 0.75rem; margin-top: 0.75rem; }
-.time-choices [role='group'] { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.35rem; }
-.time-choices [role='group'] button { min-height: 2.5rem; padding: 0.3rem 0 0.2rem; border: 1.5px solid var(--line); border-radius: 6px; background: #fff; color: inherit; font: inherit; font-size: 0.95rem; white-space: nowrap; cursor: pointer; }
-.time-choices [role='group'] button:hover:enabled { border-color: var(--sign); }
-.time-choices [role='group'] button[aria-pressed='true'] { border-color: var(--sign); background: var(--sign); color: #fff; }
-.time-choices [role='group'] button:disabled { opacity: 0.5; cursor: default; }
-.time-choices > .text-button { justify-self: start; }
 .ends { min-height: 1.4em; margin-top: -0.75rem; }
 
 /* People */
