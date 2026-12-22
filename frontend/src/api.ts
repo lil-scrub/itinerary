@@ -1,4 +1,12 @@
-export type User = { id: number; email: string; name: string }
+export type User = {
+  id: number
+  email: string
+  name: string
+  home_country: string | null
+  /** Follows from the country. */
+  home_currency: string | null
+}
+export type Country = { code: string; currency: string }
 
 export type Trip = {
   id: number
@@ -8,6 +16,7 @@ export type Trip = {
   end_date: string
   /** Both are set when the trip shows an exchange rate, otherwise neither. */
   local_currency: string | null
+  /** For people who haven't set a home country. */
   home_currency: string | null
   role: 'owner' | 'member'
   /** Only the owner gets this. Null means there's no working link. */
@@ -81,6 +90,9 @@ export const login = (body: { email: string; password: string }) =>
 export const logout = () => request<void>('POST', '/auth/logout')
 export const providers = () => request<{ google: boolean }>('GET', '/auth/providers')
 export const me = () => request<User>('GET', '/auth/me')
+
+export const listCountries = () => request<Country[]>('GET', '/account/countries')
+export const updateAccount = (body: Pick<User, 'home_country'>) => request<User>('PUT', '/account', body)
 
 export const listTrips = () => request<Trip[]>('GET', '/trips')
 export const createTrip = (body: TripInput) => request<Trip>('POST', '/trips', body)

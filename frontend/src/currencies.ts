@@ -20,6 +20,8 @@ export function currencies() {
   return sorted
 }
 
+export const currencyName = (code: string) => `${currencies().find((c) => c.code === code)?.name ?? code} (${code})`
+
 /** Enough digits to be useful both for 26,084 dong and for 0.006184 dollars. */
 export const formatRate = (rate: number) =>
   new Intl.NumberFormat(undefined, rate >= 1000 ? { maximumFractionDigits: 0 } : { maximumSignificantDigits: 4 }).format(rate)

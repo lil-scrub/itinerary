@@ -8,6 +8,7 @@ use tower_http::{
     trace::TraceLayer,
 };
 
+mod account;
 mod auth;
 mod changes;
 #[cfg(debug_assertions)]
@@ -89,6 +90,7 @@ fn router(
     let api = Router::new()
         .route("/health", get(health))
         .nest("/auth", auth::routes().merge(google::routes()))
+        .nest("/account", account::routes())
         .nest("/trips", trips::routes())
         .nest("/invites", invites::routes())
         .nest("/changes", changes::routes())

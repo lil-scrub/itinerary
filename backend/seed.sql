@@ -12,6 +12,9 @@ INSERT INTO users (email, name, google_sub) VALUES
     ('theo@demo.test', 'Theo', 'demo-theo'),
     ('noor@demo.test', 'Noor', 'demo-noor'); -- has no trips, for checking the empty page
 
+-- Sees rates in dollars. The others haven't set a country, so they get the trip's own home currency.
+UPDATE users SET home_country = 'US' WHERE email = 'priya@demo.test';
+
 -- The first name in `accounts` owns the trip. `others` are people without an account.
 CREATE FUNCTION pg_temp.add_trip(
     trip_name TEXT, place TEXT, starts INT, days INT, accounts TEXT[], others TEXT[]

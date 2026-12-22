@@ -1,0 +1,77 @@
+import { useEffect, useState, type FormEvent } from 'react'
+import * as api from './api'
+import { currencyName } from './currencies'
+
+export default function AccountPage({ user, onSaved }: { user: api.User; onSaved: (user: api.User) => void }) {
+  const [countries, setCountries] = useState<(api.Country & { name: string })[]>()
+  const [country, setCountry] = useState(user.home_country ?? '')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [saved, setSaved] = useState(false)
+
+  function load() {
+    setError('')
+    api.listCountries().then(
+      (list) => {
+        const names = new Intl.DisplayNames(undefined, { type: 'region' })
+        setCountries(list.map((c) => ({ ...c, name: names.of(c.code) ?? c.code })).sort((a, b) => a.name.localeCompare(b.name)))
+      },
+      (e: Error) => setError(e.message),
+    )
+  }
+  useEffect(load, [])
+
+  async function submit(e: FormEvent) {
+    e.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      onSaved(await api.updateAccount({ home_country: country || null }))
+      setSaved(true)
+    } catch (err) {
+      setError((err as Error).message)
+    }
+    setBusy(false)
+  }
+
+  const currency = countries?.find((c) => c.code === country)?.currency
+  return (
+    <main className="narrow" aria-busy={!countries && !error}>
+      <h1>Your account</h1>
+      <p className="account-user">{user.name} ({user.email})</p>
+      {countries && (
+        <form onSubmit={submit}>
+          <label>
+            Home country
+            <select
+              value={country}
+              onChange={(e) => {
+                setCountry(e.target.value)
+                setSaved(false)
+              }}
+            >
+              <option value="">Not set</option>
+              {countries.map((c) => (
+                <option key={c.code} value={c.code}>{c.name}</option>
+              ))}
+            </select>
+            <small>
+              {currency ? `Trips show you exchange rates in ${currencyName(currency)}.` : 'Sets the currency your trips show exchange rates in.'}
+            </small>
+          </label>
+          {error && <p className="error" role="alert">{error}</p>}
+          <div className="actions">
+            <button className="button" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button>
+            <span role="status">{saved && 'Saved'}</span>
+          </div>
+        </form>
+      )}
+      {!countries && error && (
+        <>
+          <p className="error" role="alert">{error}</p>
+          <button className="button" onClick={load}>Try again</button>
+        </>
+      )}
+    </main>
+  )
+}

@@ -71,7 +71,7 @@ Google's terms allow storing a place's ID but not its address. So stops keep onl
 
 ## Exchange rates
 
-"Edit trip" can turn on an exchange rate between two currencies, shown at the top of the trip. Rates come from [Frankfurter](https://frankfurter.dev), which is free and needs no key. The server keeps each rate in memory for an hour. They are daily reference rates, so banks and card companies will charge a little more. `frontend/src/currencies.ts` lists the currencies people can pick.
+"Edit trip" can turn on an exchange rate, shown at the top of the trip. Each person sees it in the currency of the home country in their account settings. People who haven't set one see the trip's own home currency. Rates come from [Frankfurter](https://frankfurter.dev), which is free and needs no key. The server keeps each rate in memory for an hour. They are daily reference rates, so banks and card companies will charge a little more. `frontend/src/currencies.ts` lists the currencies people can pick, and `backend/src/account.rs` has each country's currency.
 
 ## Deployment
 

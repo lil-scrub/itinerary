@@ -90,6 +90,7 @@ export default function TripPage({ id, user, changes, onDismiss }: Props) {
   }
 
   const { people } = trip
+  const homeCurrency = user.home_currency ?? trip.home_currency
   const days = daysBetween(trip.start_date, trip.end_date)
   const now = today()
   const close = () => setOpen(null)
@@ -166,8 +167,8 @@ export default function TripPage({ id, user, changes, onDismiss }: Props) {
           {trip.destination && <>{trip.destination}, </>}
           {dateRange(trip.start_date, trip.end_date)}
         </p>
-        {trip.local_currency && trip.home_currency && (
-          <ExchangeRate key={`${trip.local_currency}-${trip.home_currency}`} trip={id} />
+        {trip.local_currency && homeCurrency !== trip.local_currency && (
+          <ExchangeRate key={`${trip.local_currency}-${homeCurrency}`} trip={id} />
         )}
         <div className="actions">
           <Link href={`/trips/${id}/people`}>{isGroup ? `Who's going (${people.length})` : 'Add or invite people'}</Link>

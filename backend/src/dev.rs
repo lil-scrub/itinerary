@@ -27,7 +27,7 @@ pub fn routes() -> Router<AppState> {
 }
 
 async fn accounts(State(state): State<AppState>) -> Result<Json<Vec<User>>, AppError> {
-    let users = sqlx::query_as("SELECT id, email, name FROM users ORDER BY name, id")
+    let users = sqlx::query_as("SELECT id, email, name, home_country FROM users ORDER BY name, id")
         .fetch_all(&state.db)
         .await?;
     Ok(Json(users))
@@ -43,14 +43,15 @@ async fn login(
     jar: CookieJar,
     Json(body): Json<DevLogin>,
 ) -> Result<(CookieJar, Json<User>), AppError> {
-    let user: User = sqlx::query_as("SELECT id, email, name FROM users WHERE id = $1")
-        .bind(body.user_id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(AppError::Client(
-            StatusCode::NOT_FOUND,
-            "That account no longer exists.",
-        ))?;
+    let user: User =
+        sqlx::query_as("SELECT id, email, name, home_country FROM users WHERE id = $1")
+            .bind(body.user_id)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or(AppError::Client(
+                StatusCode::NOT_FOUND,
+                "That account no longer exists.",
+            ))?;
     let jar = start_session(&state, jar, user.id).await?;
     Ok((jar, Json(user)))
 }

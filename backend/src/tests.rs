@@ -1192,6 +1192,34 @@ async fn trips_can_show_an_exchange_rate(db: PgPool) {
     let res = call(&app, "GET", &rate, Some(&ben), Value::Null).await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 
+    // Someone's own country wins over the trip's home currency.
+    let settle = |country: Value| {
+        let (app, ana) = (app.clone(), ana.clone());
+        let body = json!({ "home_country": country });
+        async move { call(&app, "PUT", "/api/account", Some(&ana), body).await }
+    };
+    for bad in ["XX", "gb", ""] {
+        let status = settle(json!(bad)).await.status();
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+    assert_eq!(
+        json_body(settle(json!("GB")).await).await["home_currency"],
+        "GBP"
+    );
+    assert_eq!(get(&app, "/api/auth/me", &ana).await["home_country"], "GB");
+    let body = json!({ "email": "ana@example.com", "password": "correct horse" });
+    let res = call(&app, "POST", "/api/auth/login", None, body).await;
+    assert_eq!(json_body(res).await["home_currency"], "GBP");
+    assert_eq!(get(&app, &rate, &ana).await["quote"], "GBP");
+    // Already home, so there's nothing to convert.
+    settle(json!("PT")).await;
+    assert_eq!(get(&app, &rate, &ana).await, Value::Null);
+    settle(Value::Null).await;
+    assert_eq!(get(&app, &rate, &ana).await["quote"], "USD");
+    let body = json!({ "home_country": "GB" });
+    let res = call(&app, "PUT", "/api/account", None, body).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
     // A failed lookup isn't an error for the page.
     assert_eq!(with(json!("JPY"), json!("USD")).await, StatusCode::OK);
     assert_eq!(get(&app, &rate, &ana).await, Value::Null);

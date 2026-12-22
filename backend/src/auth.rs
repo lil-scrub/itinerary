@@ -20,10 +20,10 @@ use axum::{
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{postgres::PgRow, FromRow, PgPool, Row};
 use tokio::sync::Semaphore;
 
-use crate::{error::AppError, AppState};
+use crate::{account::currency_of, error::AppError, AppState};
 
 const COOKIE: &str = "session";
 const SESSION_DAYS: i32 = 30;
@@ -41,11 +41,28 @@ pub fn routes() -> Router<AppState> {
         .route("/me", get(me))
 }
 
-#[derive(Serialize, sqlx::FromRow)]
+/// Queries for this need id, email, name and home_country.
+#[derive(Serialize)]
 pub struct User {
     pub id: i64,
     pub email: String,
     pub name: String,
+    pub home_country: Option<String>,
+    /// Follows from the country.
+    pub home_currency: Option<&'static str>,
+}
+
+impl FromRow<'_, PgRow> for User {
+    fn from_row(row: &PgRow) -> sqlx::Result<Self> {
+        let home_country: Option<String> = row.try_get("home_country")?;
+        Ok(Self {
+            id: row.try_get("id")?,
+            email: row.try_get("email")?,
+            name: row.try_get("name")?,
+            home_currency: home_country.as_deref().and_then(currency_of),
+            home_country,
+        })
+    }
 }
 
 /// Add `user: User` to a handler's arguments to require a signed-in user.
@@ -62,7 +79,8 @@ impl FromRequestParts<AppState> for User {
             return Err(signed_out);
         };
         sqlx::query_as(
-            "SELECT u.id, u.email, u.name FROM sessions s JOIN users u ON u.id = s.user_id
+            "SELECT u.id, u.email, u.name, u.home_country
+             FROM sessions s JOIN users u ON u.id = s.user_id
              WHERE s.token_hash = $1 AND s.expires_at > now()",
         )
         .bind(token_hash(cookie.value()))
@@ -105,7 +123,7 @@ async fn signup(
     let hash = hash_password(body.password).await?;
     let user: User = sqlx::query_as(
         "INSERT INTO users (email, name, password_hash) VALUES ($1, $2, $3)
-         ON CONFLICT (email) DO NOTHING RETURNING id, email, name",
+         ON CONFLICT (email) DO NOTHING RETURNING id, email, name, home_country",
     )
     .bind(email)
     .bind(name)
@@ -128,17 +146,21 @@ async fn login(
     Json(body): Json<Login>,
 ) -> Result<(CookieJar, Json<User>), AppError> {
     state.attempts.check(&headers)?;
-    let row: Option<(i64, String, String, Option<String>)> =
-        sqlx::query_as("SELECT id, email, name, password_hash FROM users WHERE email = $1")
-            .bind(normalize_email(&body.email).unwrap_or_default())
-            .fetch_optional(&state.db)
-            .await?;
+    let row = sqlx::query(
+        "SELECT id, email, name, home_country, password_hash FROM users WHERE email = $1",
+    )
+    .bind(normalize_email(&body.email).unwrap_or_default())
+    .fetch_optional(&state.db)
+    .await?;
 
     // Unknown emails and Google-only accounts still pay for a hash, so timing reveals nothing.
-    let hash = row.as_ref().and_then(|r| r.3.clone());
+    let hash = match &row {
+        Some(row) => row.try_get("password_hash")?,
+        None => None,
+    };
     let matches = verify_password(body.password, hash).await?;
-    let (id, email, name) = match row {
-        Some((id, email, name, _)) if matches => (id, email, name),
+    let user = match row {
+        Some(row) if matches => User::from_row(&row)?,
         _ => {
             return Err(AppError::Client(
                 StatusCode::UNAUTHORIZED,
@@ -146,8 +168,8 @@ async fn login(
             ))
         }
     };
-    let jar = start_session(&state, jar, id).await?;
-    Ok((jar, Json(User { id, email, name })))
+    let jar = start_session(&state, jar, user.id).await?;
+    Ok((jar, Json(user)))
 }
 
 async fn logout(

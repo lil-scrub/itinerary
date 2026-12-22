@@ -1,13 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import * as api from './api'
-import { currencies } from './currencies'
+import { currencies, currencyName } from './currencies'
 import { Link, navigate } from './router'
 
-export function NewTrip() {
+export function NewTrip({ user }: { user: api.User }) {
   return (
     <main className="narrow">
       <h1>Plan a trip</h1>
       <TripForm
+        user={user}
         submitLabel="Create trip"
         busyLabel="Creating trip…"
         cancelTo="/trips"
@@ -57,6 +58,7 @@ export function EditTrip({ id, user }: { id: number; user: api.User }) {
       {trip && (
         <TripForm
           trip={trip}
+          user={user}
           submitLabel="Save changes"
           busyLabel="Saving…"
           cancelTo={`/trips/${id}`}
@@ -84,13 +86,14 @@ export function EditTrip({ id, user }: { id: number; user: api.User }) {
 
 type Props = {
   trip?: api.Trip
+  user: api.User
   submitLabel: string
   busyLabel: string
   cancelTo: string
   save: (input: api.TripInput) => Promise<void>
 }
 
-function TripForm({ trip, submitLabel, busyLabel, cancelTo, save }: Props) {
+function TripForm({ trip, user, submitLabel, busyLabel, cancelTo, save }: Props) {
   const [start, setStart] = useState(trip?.start_date ?? '')
   const [end, setEnd] = useState(trip?.end_date ?? '')
   const [showRate, setShowRate] = useState(Boolean(trip?.local_currency))
@@ -100,6 +103,16 @@ function TripForm({ trip, submitLabel, busyLabel, cancelTo, save }: Props) {
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const data = new FormData(e.currentTarget)
+    const local = showRate ? String(data.get('local_currency')) : null
+    let home = showRate ? data.get('home_currency') as string | null : null
+    if (local && !home) {
+      // The trip still needs one for people who haven't set a country. Keep the one it has if it works.
+      home = trip?.home_currency && trip.home_currency !== local ? trip.home_currency : user.home_currency
+      if (home === local) {
+        setError(`${currencyName(local)} is your home currency. Pick a different local currency.`)
+        return
+      }
+    }
     setBusy(true)
     setError('')
     try {
@@ -108,8 +121,8 @@ function TripForm({ trip, submitLabel, busyLabel, cancelTo, save }: Props) {
         destination: String(data.get('destination')),
         start_date: start,
         end_date: end,
-        local_currency: showRate ? String(data.get('local_currency')) : null,
-        home_currency: showRate ? String(data.get('home_currency')) : null,
+        local_currency: local,
+        home_currency: home,
       })
     } catch (err) {
       setError((err as Error).message)
@@ -152,7 +165,11 @@ function TripForm({ trip, submitLabel, busyLabel, cancelTo, save }: Props) {
       {showRate && (
         <>
           <CurrencySelect label="Local currency" name="local_currency" value={trip?.local_currency} />
-          <CurrencySelect label="Home currency" name="home_currency" value={trip?.home_currency} />
+          {user.home_currency ? (
+            <p><small>You'll see it in {currencyName(user.home_currency)}, from the home country in your account.</small></p>
+          ) : (
+            <CurrencySelect label="Home currency" name="home_currency" value={trip?.home_currency} hint="To skip this next time, set your home country in your account." />
+          )}
         </>
       )}
       {error && <p className="error" role="alert">{error}</p>}
@@ -164,7 +181,7 @@ function TripForm({ trip, submitLabel, busyLabel, cancelTo, save }: Props) {
   )
 }
 
-function CurrencySelect({ label, name, value }: { label: string; name: string; value?: string | null }) {
+function CurrencySelect({ label, name, value, hint }: { label: string; name: string; value?: string | null; hint?: string }) {
   return (
     <label>
       {label}
@@ -174,6 +191,7 @@ function CurrencySelect({ label, name, value }: { label: string; name: string; v
           <option key={c.code} value={c.code}>{c.name} ({c.code})</option>
         ))}
       </select>
+      {hint && <small>{hint}</small>}
     </label>
   )
 }

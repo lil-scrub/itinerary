@@ -1,5 +1,6 @@
 import { Fragment, lazy, Suspense, useEffect, useState } from 'react'
 import * as api from './api'
+import AccountPage from './AccountPage'
 import AuthPage from './AuthPage'
 import { ChangeBanner, ChangeToast, useChanges } from './changes'
 import JoinPage, { pendingInvite } from './JoinPage'
@@ -19,6 +20,7 @@ const TITLES: Record<string, string> = {
   '/': 'Itinerary: plan the trip together',
   '/signup': 'Create an account · Itinerary',
   '/login': 'Log in · Itinerary',
+  '/account': 'Your account · Itinerary',
   '/trips': 'Your trips · Itinerary',
   '/trips/new': 'Plan a trip · Itinerary',
 }
@@ -51,7 +53,7 @@ export default function App() {
   // Google sign-in always comes back to /trips, so a waiting invite is picked up there too.
   const trip = path.match(/^\/trips\/(\d+)(\/edit|\/people)?$/)
   const invite = path.match(/^\/join\/([\w-]+)$/)
-  const isPrivate = path === '/trips' || path === '/trips/new' || trip !== null
+  const isPrivate = path === '/trips' || path === '/trips/new' || path === '/account' || trip !== null
   const isForm = path === '/login' || path === '/signup'
   const redirect =
     session.status === 'in' && (isForm || path === '/trips') ? (pendingInvite() ?? '/trips') : session.status === 'out' && isPrivate ? '/login' : null
@@ -94,7 +96,8 @@ export default function App() {
     if (isPrivate) {
       if (session.status === 'in') {
         if (path === '/trips') return <Trips user={session.user} />
-        if (path === '/trips/new') return <NewTrip />
+        if (path === '/trips/new') return <NewTrip user={session.user} />
+        if (path === '/account') return <AccountPage user={session.user} onSaved={(user) => setSession({ status: 'in', user })} />
         const id = Number(trip![1])
         if (trip![2] === '/people') return <PeoplePage key={id} id={id} user={session.user} />
         return trip![2] ? <EditTrip key={id} id={id} user={session.user} /> : <TripPage key={id} id={id} user={session.user} changes={changes.filter((c) => c.trip_id === id)} onDismiss={dismiss} />
@@ -127,6 +130,7 @@ export default function App() {
           {session.status === 'in' && (
             <>
               <Link href="/trips">Your trips</Link>
+              <Link href="/account">Account</Link>
               <button className="text-button" onClick={logOut}>Log out</button>
             </>
           )}

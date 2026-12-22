@@ -47,6 +47,7 @@ struct Trip {
     end_date: NaiveDate,
     /// Both are set when the trip shows an exchange rate, otherwise neither.
     local_currency: Option<String>,
+    /// For people who haven't set a home country.
     home_currency: Option<String>,
     role: String,
     /// Only filled in for the owner.
@@ -405,7 +406,8 @@ async fn google_address(
     Ok(Json(json!({ "address": address })))
 }
 
-/// The rate for the trip's currencies, or null if it's turned off or unavailable right now.
+/// The rate between the trip's currency and the person's own, or the trip's home currency if they
+/// haven't set a country. Null if it's turned off, unavailable, or they're the same.
 async fn exchange_rate(
     user: User,
     State(state): State<AppState>,
@@ -415,7 +417,11 @@ async fn exchange_rate(
     let (Some(local), Some(home)) = (trip.local_currency, trip.home_currency) else {
         return Ok(Json(None));
     };
-    let rate = state.rates.latest(&local, &home).await;
+    let home = user.home_currency.unwrap_or(&home);
+    if home == local {
+        return Ok(Json(None));
+    }
+    let rate = state.rates.latest(&local, home).await;
     Ok(Json(
         rate.inspect_err(|e| tracing::warn!("exchange rate lookup failed: {e:#}"))
             .ok(),

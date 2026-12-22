@@ -120,6 +120,8 @@ textarea { resize: vertical; }
 .danger { margin-top: 3rem; }
 .danger .text-button, .delete { color: var(--error); }
 
+.narrow > .account-user { margin-bottom: 1.5rem; overflow-wrap: anywhere; }
+
 /* Trips */
 .page { width: 100%; max-width: 48rem; margin: 0 auto; padding: clamp(2rem, 6vw, 4rem) 1.25rem; }
 .page h1, .trip-head h1 { font-size: clamp(2.2rem, 6vw, 3.25rem); font-weight: 800; letter-spacing: -0.03em; overflow-wrap: anywhere; }
@@ -228,7 +230,8 @@ legend { padding: 0; font-weight: 700; }
   .how ol { grid-template-columns: minmax(0, 1fr); gap: 1.75rem; }
 }
 @media (max-width: 520px) {
-  .bar nav { gap: 0.9rem; font-size: 0.95rem; }
+  .bar { gap: 0.75rem; }
+  .bar nav { gap: 0.75rem; font-size: 0.95rem; }
   .route, .day figcaption { padding-inline: 1.1rem; }
   .stop-form .pair { grid-template-columns: minmax(0, 1fr); }
   .day .route li { grid-template-columns: 3.2rem minmax(0, 1fr); }
