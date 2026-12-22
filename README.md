@@ -66,3 +66,25 @@ Off until `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set: in `.env` at th
 Every push to `main` builds `ghcr.io/lil-scrub/itinerary` and deploys it to the DigitalOcean droplet, where it lives in `~/apps/itinerary`. Caddy routes `itinerary.scottlapaglia.com` to the app and handles HTTPS. The production database password is generated on first deploy and stored in `~/apps/itinerary/.env` on the droplet.
 
 Repository secrets used by CI: `DROPLET_HOST`, `DROPLET_USER`, `DROPLET_SSH_KEY`.
+
+## Backups
+
+`itinerary-backup.timer` on the droplet dumps the database to `/var/backups/itinerary` at 18:00 UTC every night and keeps 30 days. The dumps stay on the droplet, so they cover mistakes and bad deploys but not losing the droplet itself.
+
+The files are in `deploy/backup/`. Deploys don't install them. After changing them, copy `backup.sh` to `/usr/local/sbin/itinerary-backup` and the two units to `/etc/systemd/system/`, then run `systemctl daemon-reload`.
+
+On the droplet:
+
+```sh
+systemctl start itinerary-backup          # back up now
+journalctl -u itinerary-backup -n 20      # see recent results
+```
+
+To restore, which replaces everything in the live database:
+
+```sh
+cd ~/apps/itinerary
+docker compose stop itinerary
+docker compose exec -T db pg_restore -U app -d app --clean --if-exists --single-transaction < /var/backups/itinerary/<file>.dump
+docker compose start itinerary
+```

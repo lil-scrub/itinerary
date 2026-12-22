@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up the Itinerary database every night
+
+[Timer]
+# 03:00 in Japan.
+OnCalendar=*-*-* 18:00:00 UTC
+# Catch up after boot if the droplet was off at that time.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
