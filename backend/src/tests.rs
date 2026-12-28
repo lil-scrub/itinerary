@@ -9,14 +9,22 @@ use axum::{
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::sync::Arc;
 use tower::ServiceExt;
 
+use crate::maps::SharedMaps;
+
 fn app(db: PgPool) -> Router {
-    app_with_places(db, crate::places::Places::new(None, String::new()))
+    app_with_maps(db, no_maps())
 }
 
-fn app_with_places(db: PgPool, places: crate::places::Places) -> Router {
-    crate::router(db, "does-not-exist", true, None, places, no_rates())
+fn app_with_maps(db: PgPool, maps: SharedMaps) -> Router {
+    crate::router(db, "does-not-exist", true, None, no_rates(), maps)
+}
+
+/// No map service, so no addresses, travel times or requests.
+fn no_maps() -> SharedMaps {
+    Arc::new(crate::maps::NoMaps)
 }
 
 /// Every lookup fails, without touching the network.
@@ -242,8 +250,14 @@ async fn app_with_google(db: PgPool) -> Router {
         userinfo_url: format!("{base}/userinfo"),
         http: reqwest::Client::new(),
     };
-    let places = crate::places::Places::new(None, String::new());
-    crate::router(db, "does-not-exist", true, Some(google), places, no_rates())
+    crate::router(
+        db,
+        "does-not-exist",
+        true,
+        Some(google),
+        no_rates(),
+        no_maps(),
+    )
 }
 
 /// Goes through the redirect to Google and back, returning the callback response.
@@ -853,7 +867,7 @@ async fn places_are_read_from_google_links_when_signed_in(db: PgPool) {
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(
         json_body(res).await,
-        json!({ "title": "Louvre", "address": "Paris", "link": link, "google_place_id": null })
+        json!({ "title": "Louvre", "address": "Paris", "link": link, "place_id": null })
     );
 
     let body = json!({ "link": "https://example.com" });
@@ -861,8 +875,9 @@ async fn places_are_read_from_google_links_when_signed_in(db: PgPool) {
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
 
-/// A stand-in for the Places API that knows one place and insists on the cheap field masks.
-async fn fake_places() -> crate::places::Places {
+/// A stand-in for Google's Places and Routes APIs that insists on the cheap field masks. Places
+/// knows one place. For Routes, Belém is a long walk from everywhere and the rest are short ones.
+async fn fake_google(db: PgPool) -> SharedMaps {
     use axum::{
         extract::Path,
         http::HeaderMap,
@@ -899,18 +914,52 @@ async fn fake_places() -> crate::places::Places {
             _ => Err(StatusCode::BAD_REQUEST),
         }
     }
+    async fn compute(
+        headers: HeaderMap,
+        Json(body): Json<Value>,
+    ) -> Result<Json<Value>, StatusCode> {
+        if headers["x-goog-api-key"] != "key" || headers["x-goog-fieldmask"] != "routes.duration" {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let place = |end: &str| {
+            let w = &body[end];
+            w["address"]
+                .as_str()
+                .or(w["placeId"].as_str())
+                .unwrap()
+                .to_owned()
+        };
+        let far = [place("origin"), place("destination")].contains(&"ChIJ_belem".to_owned());
+        let seconds = match (body["travelMode"].as_str().unwrap(), far) {
+            (_, _) if place("destination") == "Atlantis" => return Ok(Json(json!({}))),
+            ("WALK", false) => 539,
+            ("WALK", true) => 5400,
+            ("DRIVE", true) => 1260,
+            ("TRANSIT", true) => 2400,
+            _ => return Err(StatusCode::BAD_REQUEST),
+        };
+        Ok(Json(
+            json!({ "routes": [{ "duration": format!("{seconds}s") }] }),
+        ))
+    }
     let fake = Router::new()
         .route("/places:searchText", post(search))
-        .route("/places/{id}", get(details));
+        .route("/places/{id}", get(details))
+        .route("/directions/v2:computeRoutes", post(compute));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
-    crate::places::Places::new(Some("key".into()), url)
+    Arc::new(crate::maps::google::GoogleMaps::new(
+        db,
+        "key".into(),
+        url.clone(),
+        format!("{url}/directions/v2"),
+    ))
 }
 
 #[sqlx::test]
 async fn google_addresses_are_shown_but_never_stored(db: PgPool) {
-    let app = app_with_places(db.clone(), fake_places().await);
+    let app = app_with_maps(db.clone(), fake_google(db.clone()).await);
     let (cookie, trip) = owner_with_trip(&app).await;
     let import = |name: &str, pin: &str| {
         let link = format!("https://www.google.com/maps/place/{name}/data={pin}");
@@ -919,7 +968,7 @@ async fn google_addresses_are_shown_but_never_stored(db: PgPool) {
             let body = json!({ "link": link });
             let res = call(&app, "POST", "/api/places", Some(&cookie), body).await;
             assert_eq!(res.status(), StatusCode::OK);
-            json_body(res).await["google_place_id"].clone()
+            json_body(res).await["place_id"].clone()
         }
     };
     let pin = "!3d35.6491207!4d139.7897739";
@@ -933,16 +982,23 @@ async fn google_addresses_are_shown_but_never_stored(db: PgPool) {
     assert_eq!(import("teamLab,+Toyosu", pin).await, Value::Null);
 
     let day = lisbon()["start_date"].clone();
-    let mut body = json!({ "day": day, "title": "teamLab", "google_place_id": id });
+    let mut body = json!({ "day": day, "title": "teamLab", "place_id": id });
     let stops = format!("{trip}/stops");
     let res = call(&app, "POST", &stops, Some(&cookie), body.clone()).await;
     assert_eq!(res.status(), StatusCode::CREATED);
     let stop = get(&app, &trip, &cookie).await["stops"][0].clone();
-    assert_eq!(stop["google_place_id"], "ChIJ_team-Lab");
+    assert_eq!(stop["place_id"], "ChIJ_team-Lab");
     let path = format!("{stops}/{}", stop["id"]);
     let address = format!("{path}/address");
     let shown = get(&app, &address, &cookie).await;
-    assert_eq!(shown["address"], "6-1-16 Toyosu, Tokyo");
+    assert_eq!(
+        shown,
+        json!({
+            "address": "6-1-16 Toyosu, Tokyo",
+            "url": "https://www.google.com/maps/search/?api=1&query=teamLab&query_place_id=ChIJ_team-Lab",
+            "credit": "Google Maps",
+        })
+    );
     let stored: String = sqlx::query_scalar("SELECT address FROM stops")
         .fetch_one(&db)
         .await
@@ -956,23 +1012,24 @@ async fn google_addresses_are_shown_but_never_stored(db: PgPool) {
     // An ID Google has retired shows nothing, and so does one replaced by a typed address.
     for (version, id, typed) in [(1, "gone", ""), (2, "ChIJ_team-Lab", "Typed by hand")] {
         body["version"] = json!(version);
-        body["google_place_id"] = json!(id);
+        body["place_id"] = json!(id);
         body["address"] = json!(typed);
         let res = call(&app, "PUT", &path, Some(&cookie), body.clone()).await;
         assert_eq!(res.status(), StatusCode::NO_CONTENT);
         assert_eq!(get(&app, &address, &cookie).await["address"], Value::Null);
     }
 
-    body["google_place_id"] = json!("../secrets");
+    body["place_id"] = json!("../secrets");
     let res = call(&app, "POST", &stops, Some(&cookie), body).await;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[sqlx::test]
 async fn google_requests_stop_at_the_daily_limit(db: PgPool) {
-    let app = app_with_places(db.clone(), fake_places().await);
+    let app = app_with_maps(db.clone(), fake_google(db.clone()).await);
     let (cookie, trip) = owner_with_trip(&app).await;
-    let body = json!({ "day": lisbon()["start_date"], "title": "teamLab", "google_place_id": "ChIJ_team-Lab" });
+    let body =
+        json!({ "day": lisbon()["start_date"], "title": "teamLab", "place_id": "ChIJ_team-Lab" });
     let stops = format!("{trip}/stops");
     call(&app, "POST", &stops, Some(&cookie), body).await;
     let id = get(&app, &trip, &cookie).await["stops"][0]["id"].clone();
@@ -1006,7 +1063,7 @@ async fn google_requests_stop_at_the_daily_limit(db: PgPool) {
     let body = json!({ "link": link });
     let res = call(&app, "POST", "/api/places", Some(&cookie), body).await;
     assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(json_body(res).await["google_place_id"], Value::Null);
+    assert_eq!(json_body(res).await["place_id"], Value::Null);
     assert_eq!(used().await, 300);
 
     // A new day starts from zero.
@@ -1165,9 +1222,8 @@ async fn trips_can_show_an_exchange_rate(db: PgPool) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
-    let places = crate::places::Places::new(None, String::new());
     let rates = crate::rates::Rates::new(url);
-    let app = crate::router(db, "does-not-exist", true, None, places, rates);
+    let app = crate::router(db, "does-not-exist", true, None, rates, no_maps());
 
     // Off unless asked for.
     let (ana, trip) = owner_with_trip(&app).await;
@@ -1245,4 +1301,240 @@ async fn trips_can_show_an_exchange_rate(db: PgPool) {
 
     assert_eq!(with(Value::Null, Value::Null).await, StatusCode::OK);
     assert_eq!(get(&app, &trip, &ana).await["home_currency"], Value::Null);
+}
+
+#[sqlx::test]
+async fn travel_times_walk_short_hops_and_drive_the_rest(db: PgPool) {
+    let app = app_with_maps(db.clone(), fake_google(db.clone()).await);
+    let (ana, trip) = owner_with_trip(&app).await;
+    let stops = format!("{trip}/stops");
+    for (title, address, place) in [
+        ("Castle", "Castelo de São Jorge", None),
+        ("Alfama", "Alfama", None),
+        ("Belém", "", Some("ChIJ_belem")),
+        ("Lunch", "", None),
+        ("Ferry", "Atlantis", None),
+    ] {
+        let mut body = stop("2027-05-01", None, title);
+        body["address"] = json!(address);
+        body["place_id"] = json!(place);
+        let res = call(&app, "POST", &stops, Some(&ana), body).await;
+        assert_eq!(res.status(), StatusCode::CREATED);
+    }
+    let ids: Vec<Value> = get(&app, &trip, &ana).await["stops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].clone())
+        .collect();
+    let full_leg = |from: usize, to: usize, cookie: &str| {
+        let path = format!("{trip}/travel/{}/{}", ids[from], ids[to]);
+        let (app, cookie) = (app.clone(), cookie.to_owned());
+        async move { get(&app, &path, &cookie).await }
+    };
+    // Just the times.
+    let leg = |from, to, cookie| {
+        let found = full_leg(from, to, cookie);
+        async move {
+            let found = found.await;
+            json!({ "walk": found["walk"], "drive": found["drive"], "transit": found["transit"] })
+        }
+    };
+    let used = || async {
+        sqlx::query_scalar::<_, i32>("SELECT routes FROM google_usage")
+            .fetch_one(&db)
+            .await
+            .unwrap()
+    };
+
+    // A short walk needs one request; a long one adds driving.
+    let none = json!({ "walk": null, "drive": null, "transit": null });
+    assert_eq!(
+        full_leg(0, 1, &ana).await,
+        json!({
+            "walk": 9, "drive": null, "transit": null, "credit": "Google Maps",
+            "url": "https://www.google.com/maps/dir/?api=1&origin=Castelo+de+S%C3%A3o+Jorge&destination=Alfama&travelmode=walking",
+        })
+    );
+    assert_eq!(used().await, 1);
+    let to_belem = full_leg(1, 2, &ana).await["url"].clone();
+    assert_eq!(to_belem, "https://www.google.com/maps/dir/?api=1&origin=Alfama&destination=Bel%C3%A9m&destination_place_id=ChIJ_belem&travelmode=driving");
+    assert_eq!(used().await, 3);
+    assert_eq!(
+        leg(1, 2, &ana).await,
+        json!({ "walk": 90, "drive": 21, "transit": null })
+    );
+    assert_eq!(used().await, 5);
+    // No address, nowhere Google can route to, or the same stop: nothing to show.
+    assert_eq!(leg(2, 3, &ana).await, none);
+    assert_eq!(leg(0, 4, &ana).await, none);
+    assert_eq!(full_leg(0, 0, &ana).await["credit"], Value::Null);
+    // Atlantis was tried on foot and by car.
+    assert_eq!(used().await, 7);
+
+    // Public transport is per person, and only for long walks.
+    let res = call(
+        &app,
+        "PUT",
+        "/api/account",
+        Some(&ana),
+        json!({ "home_country": null, "show_transit": true }),
+    )
+    .await;
+    assert_eq!(json_body(res).await["show_transit"], true);
+    assert_eq!(
+        leg(2, 0, &ana).await,
+        json!({ "walk": 90, "drive": 21, "transit": 40 })
+    );
+    assert_eq!(leg(0, 1, &ana).await["transit"], Value::Null);
+    // Leaving it out of the settings keeps it.
+    call(
+        &app,
+        "PUT",
+        "/api/account",
+        Some(&ana),
+        json!({ "home_country": "PT" }),
+    )
+    .await;
+    assert_eq!(get(&app, "/api/auth/me", &ana).await["show_transit"], true);
+
+    let ben = session(&sign_up(&app, "ben@example.com").await);
+    let path = format!("{trip}/travel/{}/{}", ids[0], ids[1]);
+    let res = call(&app, "GET", &path, Some(&ben), Value::Null).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // Places has its own allowance, so running out of one doesn't stop the other.
+    sqlx::query("UPDATE google_usage SET routes = 300, requests = 0")
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(leg(0, 1, &ana).await, none);
+    assert_eq!(used().await, 300);
+}
+
+/// Another map service, to show the app only talks to them through the trait.
+struct Atlas;
+
+#[async_trait::async_trait]
+impl crate::maps::Maps for Atlas {
+    fn name(&self) -> &'static str {
+        "atlas"
+    }
+    fn credit(&self) -> Option<&'static str> {
+        Some("Atlas")
+    }
+    fn is_place_id(&self, id: &str) -> bool {
+        id.starts_with("atlas:")
+    }
+    async fn find_place(
+        &self,
+        name: &str,
+        _pin: crate::maps::Location,
+    ) -> anyhow::Result<Option<String>> {
+        Ok(Some(format!("atlas:{name}")))
+    }
+    async fn address(&self, id: &str) -> anyhow::Result<Option<String>> {
+        Ok(Some(format!("{} Street", id.trim_start_matches("atlas:"))))
+    }
+    async fn travel_time(
+        &self,
+        _from: crate::maps::Place<'_>,
+        _to: crate::maps::Place<'_>,
+        mode: crate::maps::Mode,
+    ) -> anyhow::Result<Option<u64>> {
+        Ok(Some(match mode {
+            crate::maps::Mode::Walk => 1800,
+            _ => 600,
+        }))
+    }
+    fn place_url(&self, id: &str, _name: &str) -> Option<String> {
+        Some(format!("https://atlas.test/{id}"))
+    }
+    fn directions_url(
+        &self,
+        _from: crate::maps::Place<'_>,
+        _to: crate::maps::Place<'_>,
+        _mode: crate::maps::Mode,
+    ) -> Option<String> {
+        None
+    }
+}
+
+#[sqlx::test]
+async fn the_map_service_can_be_swapped(db: PgPool) {
+    let google = app_with_maps(db.clone(), fake_google(db.clone()).await);
+    let (ana, trip) = owner_with_trip(&google).await;
+    let stops = format!("{trip}/stops");
+    let day = lisbon()["start_date"].clone();
+    let body = json!({ "day": day, "title": "teamLab", "place_id": "ChIJ_team-Lab" });
+    call(&google, "POST", &stops, Some(&ana), body).await;
+
+    // Google's IDs mean nothing to Atlas, so they're left out, and Atlas's own are used instead.
+    let atlas = app_with_maps(db.clone(), Arc::new(Atlas));
+    let stop = get(&atlas, &trip, &ana).await["stops"][0].clone();
+    assert_eq!(stop["place_id"], Value::Null);
+    let address = format!("{stops}/{}/address", stop["id"]);
+    assert_eq!(get(&atlas, &address, &ana).await["address"], Value::Null);
+    let res = call(
+        &atlas,
+        "POST",
+        &stops,
+        Some(&ana),
+        json!({ "day": day, "title": "Pier", "place_id": "ChIJ_team-Lab" }),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let link = "https://www.google.com/maps/place/Pier/data=!3d38.7!4d-9.1";
+    let res = call(
+        &atlas,
+        "POST",
+        "/api/places",
+        Some(&ana),
+        json!({ "link": link }),
+    )
+    .await;
+    let place = json_body(res).await["place_id"].clone();
+    assert_eq!(place, "atlas:Pier");
+    let body = json!({ "day": day, "title": "Pier", "place_id": place });
+    call(&atlas, "POST", &stops, Some(&ana), body).await;
+    let ids: Vec<Value> = get(&atlas, &trip, &ana).await["stops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].clone())
+        .collect();
+    let address = format!("{stops}/{}/address", ids[1]);
+    assert_eq!(
+        get(&atlas, &address, &ana).await,
+        json!({ "address": "Pier Street", "url": "https://atlas.test/atlas:Pier", "credit": "Atlas" })
+    );
+
+    // Swapping back brings Google's ID back, and hides Atlas's.
+    let first = get(&google, &trip, &ana).await["stops"].clone();
+    assert_eq!(first[0]["place_id"], "ChIJ_team-Lab");
+    assert_eq!(first[1]["place_id"], Value::Null);
+
+    // The teamLab stop has no place Atlas knows, so there's nothing to route.
+    let mut body = json!({ "day": day, "title": "Hotel", "address": "Rua Augusta" });
+    call(&atlas, "POST", &stops, Some(&ana), body.clone()).await;
+    body["title"] = json!("Station");
+    body["address"] = json!("Rossio");
+    call(&atlas, "POST", &stops, Some(&ana), body).await;
+    let ids: Vec<Value> = get(&atlas, &trip, &ana).await["stops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].clone())
+        .collect();
+    let leg = |from: usize, to: usize| {
+        let path = format!("{trip}/travel/{}/{}", ids[from], ids[to]);
+        let (atlas, ana) = (atlas.clone(), ana.clone());
+        async move { get(&atlas, &path, &ana).await }
+    };
+    assert_eq!(leg(0, 2).await["walk"], Value::Null);
+    assert_eq!(
+        leg(2, 3).await,
+        json!({ "walk": 30, "drive": 10, "transit": null, "url": null, "credit": "Atlas" })
+    );
 }

@@ -29,8 +29,8 @@ export default function StopForm({ tripId, days, day, stop, people, userId, star
   const [title, setTitle] = useState(stop?.title ?? '')
   const [address, setAddress] = useState(stop?.address ?? '')
   const [link, setLink] = useState(stop?.link ?? '')
-  /** Google's ID for the place, and the link it came from. A different link means a different place. */
-  const [place, setPlace] = useState({ id: stop?.google_place_id ?? null, link: stop?.link ?? '' })
+  /** The map service's ID for the place, and the link it came from. A different link means a different place. */
+  const [place, setPlace] = useState({ id: stop?.place_id ?? null, link: stop?.link ?? '' })
   const placeId = link === place.link ? place.id : null
   const [mapsLink, setMapsLink] = useState('')
   const [importing, setImporting] = useState(false)
@@ -70,11 +70,11 @@ export default function StopForm({ tripId, days, day, stop, people, userId, star
       setTitle(found.title)
       setAddress(found.address)
       setLink(found.link)
-      setPlace({ id: found.google_place_id, link: found.link })
+      setPlace({ id: found.place_id, link: found.link })
       setMapsLink('')
       const message = !found.title
         ? 'This is a pin without a name, so give the stop a title.'
-        : found.address || found.google_place_id
+        : found.address || found.place_id
           ? `Filled in ${found.title}. Check the details, then add the stop.`
           : `Filled in ${found.title}. The link didn't include an address, so add one if you need it.`
       setImported({ ok: true, message })
@@ -99,7 +99,7 @@ export default function StopForm({ tripId, days, day, stop, people, userId, star
       duration_minutes: duration || null,
       address: field('address'),
       link: field('link'),
-      google_place_id: placeId,
+      place_id: placeId,
       notes: field('notes'),
       people: allGoing ? null : going,
     }
@@ -172,7 +172,7 @@ export default function StopForm({ tripId, days, day, stop, people, userId, star
       <label>
         Address
         <input name="address" maxLength={300} value={address} onChange={(e) => setAddress(e.target.value)} />
-        {placeId && !address && <small>Leave this empty to show the address from Google Maps.</small>}
+        {placeId && !address && <small>Leave this empty to show the address from the map.</small>}
       </label>
       <label>
         Link

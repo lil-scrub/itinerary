@@ -41,7 +41,7 @@ pub fn routes() -> Router<AppState> {
         .route("/me", get(me))
 }
 
-/// Queries for this need id, email, name and home_country.
+/// Queries for this need id, email, name, home_country and show_transit.
 #[derive(Serialize)]
 pub struct User {
     pub id: i64,
@@ -50,6 +50,8 @@ pub struct User {
     pub home_country: Option<String>,
     /// Follows from the country.
     pub home_currency: Option<&'static str>,
+    /// Also see public transport times between stops.
+    pub show_transit: bool,
 }
 
 impl FromRow<'_, PgRow> for User {
@@ -61,6 +63,7 @@ impl FromRow<'_, PgRow> for User {
             name: row.try_get("name")?,
             home_currency: home_country.as_deref().and_then(currency_of),
             home_country,
+            show_transit: row.try_get("show_transit")?,
         })
     }
 }
@@ -79,7 +82,7 @@ impl FromRequestParts<AppState> for User {
             return Err(signed_out);
         };
         sqlx::query_as(
-            "SELECT u.id, u.email, u.name, u.home_country
+            "SELECT u.id, u.email, u.name, u.home_country, u.show_transit
              FROM sessions s JOIN users u ON u.id = s.user_id
              WHERE s.token_hash = $1 AND s.expires_at > now()",
         )
@@ -123,7 +126,7 @@ async fn signup(
     let hash = hash_password(body.password).await?;
     let user: User = sqlx::query_as(
         "INSERT INTO users (email, name, password_hash) VALUES ($1, $2, $3)
-         ON CONFLICT (email) DO NOTHING RETURNING id, email, name, home_country",
+         ON CONFLICT (email) DO NOTHING RETURNING id, email, name, home_country, show_transit",
     )
     .bind(email)
     .bind(name)
@@ -147,7 +150,7 @@ async fn login(
 ) -> Result<(CookieJar, Json<User>), AppError> {
     state.attempts.check(&headers)?;
     let row = sqlx::query(
-        "SELECT id, email, name, home_country, password_hash FROM users WHERE email = $1",
+        "SELECT id, email, name, home_country, show_transit, password_hash FROM users WHERE email = $1",
     )
     .bind(normalize_email(&body.email).unwrap_or_default())
     .fetch_optional(&state.db)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import * as api from './api'
 import { ChangeBanner, wasAt } from './changes'
 import ExchangeRate from './ExchangeRate'
@@ -28,18 +28,33 @@ export default function TripPage({ id, user, changes, onDismiss }: Props) {
   /** Whose plan to show; null is the whole group. */
   const [person, setPerson] = useState<number | null>(null)
 
-  /** Addresses from Google by place ID, so each is only fetched (and paid for) once per visit. */
-  const addresses = useRef(new Map<string, Promise<string | null>>())
+  /** Addresses from the map service by place ID, so each is only fetched (and paid for) once per visit. */
+  const addresses = useRef(new Map<string, Promise<api.PlaceAddress | null>>())
   const findAddress = useCallback(
     (stop: number, place: string) => {
       let found = addresses.current.get(place)
       if (!found) {
-        found = api.googleAddress(id, stop).then((r) => r.address, () => null)
+        found = api.placeAddress(id, stop).catch(() => null)
         addresses.current.set(place, found)
       }
       return found
     },
     [id],
+  )
+
+  /** Travel times, kept for the visit for the same reason. Keyed by places, so editing an address looks it up again. */
+  const legs = useRef(new Map<string, Promise<api.Leg | null>>())
+  const findLeg = useCallback(
+    (from: api.Stop, to: api.Stop) => {
+      const key = JSON.stringify([place(from), place(to), user.show_transit])
+      let found = legs.current.get(key)
+      if (!found) {
+        found = api.travelTime(id, from.id, to.id).catch(() => null)
+        legs.current.set(key, found)
+      }
+      return found
+    },
+    [id, user.show_transit],
   )
 
   const formOpen = open !== null
@@ -112,6 +127,19 @@ export default function TripPage({ id, user, changes, onDismiss }: Props) {
       row(s, clashes, who)
     )
 
+  /** Rows with the travel time between each pair of stops that both have a place, starting from `from` if given. */
+  const withLegs = (stops: api.Stop[], render: (s: api.Stop) => ReactNode, from?: api.Stop) =>
+    stops.map((s, i) => {
+      const prev = i ? stops[i - 1] : from
+      const travel = !!prev && !!place(prev) && place(s) && place(prev) !== place(s)
+      return (
+        <Fragment key={s.id}>
+          {travel && <TravelLeg key={`${place(prev)}→${place(s)}`} from={prev} to={s} findLeg={findLeg} />}
+          {render(s)}
+        </Fragment>
+      )
+    })
+
   /** One person's day: their own stops with the shared ones merged in. */
   function personDay(stops: api.Stop[], me: api.Person) {
     const mine = stops.filter((s) => s.people === null || s.people.includes(me.id))
@@ -119,7 +147,7 @@ export default function TripPage({ id, user, changes, onDismiss }: Props) {
     const clashes = findClashes(mine)
     return (
       <ol className="route">
-        {mine.map((s) => {
+        {withLegs(mine, (s) => {
           const others = s.people?.filter((p) => p !== me.id)
           if (!others) return rowOrForm(s, clashes, 'Everyone')
           return rowOrForm(s, clashes, others.length ? `With ${names(others, people, user.id).replace(/^You/, 'you')}` : 'Solo')
@@ -131,11 +159,14 @@ export default function TripPage({ id, user, changes, onDismiss }: Props) {
   /** The whole group's day: one line that branches when people do different things. */
   function groupDay(stops: api.Stop[]) {
     const clashes = findClashes(stops)
+    /** Where everyone was before splitting up, so each lane starts with how to get from there. */
+    let together: api.Stop | undefined
     return toBlocks(stops).map((block) => {
       if (block.kind === 'shared') {
+        together = block.stops.at(-1)
         return (
           <ol className="route" key={`shared-${block.stops[0].id}`}>
-            {block.stops.map((s) => rowOrForm(s, clashes, isGroup ? 'Everyone' : undefined))}
+            {withLegs(block.stops, (s) => rowOrForm(s, clashes, isGroup ? 'Everyone' : undefined))}
           </ol>
         )
       }
@@ -149,7 +180,7 @@ export default function TripPage({ id, user, changes, onDismiss }: Props) {
             {block.lanes.map((lane) => (
               <section key={lane.key} className="lane">
                 <h3>{names(lane.people, people, user.id)}</h3>
-                <ol className="route">{lane.stops.map((s) => row(s, clashes))}</ol>
+                <ol className="route">{withLegs(lane.stops, (s) => row(s, clashes), together)}</ol>
               </section>
             ))}
           </div>
@@ -224,7 +255,11 @@ export default function TripPage({ id, user, changes, onDismiss }: Props) {
   )
 }
 
-type FindAddress = (stop: number, place: string) => Promise<string | null>
+/** What the map service can route to: the typed address, or else the imported place. */
+const place = (s: api.Stop) => s.address || s.place_id
+
+type FindAddress = (stop: number, place: string) => Promise<api.PlaceAddress | null>
+type FindLeg = (from: api.Stop, to: api.Stop) => Promise<api.Leg | null>
 type Clashes = Map<number, api.Stop[]>
 type RowProps = { stop: api.Stop; who?: string; clashes?: api.Stop[]; change?: api.Change; mine: boolean; onEdit: () => void; findAddress: FindAddress }
 
@@ -252,8 +287,8 @@ function StopRow({ stop, who, clashes, change, mine, onEdit, findAddress }: RowP
             {stop.address}
           </a>
         )}
-        {!stop.address && stop.google_place_id && (
-          <GoogleAddress key={stop.google_place_id} stop={stop} place={stop.google_place_id} findAddress={findAddress} />
+        {!stop.address && stop.place_id && (
+          <MapAddress key={stop.place_id} stop={stop} place={stop.place_id} findAddress={findAddress} />
         )}
         {stop.notes && <span className="notes">{stop.notes}</span>}
         {stop.link && (
@@ -266,8 +301,8 @@ function StopRow({ stop, who, clashes, change, mine, onEdit, findAddress }: RowP
   )
 }
 
-function GoogleAddress({ stop, place, findAddress }: { stop: api.Stop; place: string; findAddress: FindAddress }) {
-  const [address, setAddress] = useState<string | null>(null)
+function MapAddress({ stop, place, findAddress }: { stop: api.Stop; place: string; findAddress: FindAddress }) {
+  const [address, setAddress] = useState<api.PlaceAddress | null>(null)
   useEffect(() => {
     let current = true
     findAddress(stop.id, place).then((found) => current && setAddress(found))
@@ -277,11 +312,56 @@ function GoogleAddress({ stop, place, findAddress }: { stop: api.Stop; place: st
   }, [stop.id, place, findAddress])
 
   if (!address) return null
-  const params = new URLSearchParams({ api: '1', query: stop.title, query_place_id: place })
   return (
-    <span className="google-address">
-      <a href={`https://www.google.com/maps/search/?${params}`} target="_blank" rel="noreferrer">{address}</a>{' '}
-      <span className="google-credit" translate="no">Google Maps</span>
+    <span className="map-address">
+      <MapLinkText link={address}>{address.address}</MapLinkText>
+      {address.credit && <span className="map-credit" translate="no">{address.credit}</span>}
     </span>
+  )
+}
+
+/** Links to the map service's own site when it gave us somewhere to link to. */
+function MapLinkText({ link, children }: { link: api.MapLink; children: ReactNode }) {
+  return link.url ? <a href={link.url} target="_blank" rel="noreferrer">{children}</a> : <span>{children}</span>
+}
+
+/** Walking time for short hops, otherwise driving and, if they've asked for it, public transport. */
+function TravelLeg({ from, to, findLeg }: { from: api.Stop; to: api.Stop; findLeg: FindLeg }) {
+  const [leg, setLeg] = useState<api.Leg | null>(null)
+  const ref = useRef<HTMLLIElement>(null)
+  useEffect(() => {
+    let current = true
+    // Each lookup is billed, so only for legs someone scrolls near.
+    const seen = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting) return
+        seen.disconnect()
+        findLeg(from, to).then((found) => current && setLeg(found))
+      },
+      { rootMargin: '400px' },
+    )
+    seen.observe(ref.current!)
+    return () => {
+      current = false
+      seen.disconnect()
+    }
+  }, [from, to, findLeg])
+
+  const walking = leg?.drive === null
+  const times = !leg
+    ? []
+    : walking
+      ? [leg.walk !== null && `${formatDuration(leg.walk)} walk`]
+      : [`${formatDuration(leg.drive!)} by car`, leg.transit !== null && `${formatDuration(leg.transit)} by public transport`]
+  const shown = times.filter((t): t is string => !!t)
+  return (
+    <li className="leg" ref={ref}>
+      {leg && shown.length > 0 && (
+        <>
+          <MapLinkText link={leg}>{shown.map((t) => <span key={t}>{t}</span>)}</MapLinkText>
+          {leg.credit && <span className="map-credit" translate="no">{leg.credit}</span>}
+        </>
+      )}
+    </li>
   )
 }

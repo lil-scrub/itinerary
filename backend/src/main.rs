@@ -16,6 +16,7 @@ mod dev;
 mod error;
 mod google;
 mod invites;
+mod maps;
 mod places;
 mod rates;
 mod telemetry;
@@ -31,9 +32,11 @@ struct AppState {
     attempts: auth::Attempts,
     secure_cookies: bool,
     google: Option<google::Google>,
-    /// For looking up places in Google Maps links.
+    /// For following short Google Maps links.
     places: places::Places,
     rates: rates::Rates,
+    /// Addresses and travel times, from whichever map service is set up.
+    maps: maps::SharedMaps,
 }
 
 #[tokio::main]
@@ -57,9 +60,9 @@ async fn main() -> anyhow::Result<()> {
     // Secure unless explicitly turned off, which only local http development does.
     let secure_cookies = std::env::var("COOKIE_SECURE").as_deref() != Ok("false");
     let google = google::Google::from_env()?;
-    let places = places::Places::from_env();
     let rates = rates::Rates::new("https://api.frankfurter.dev/v2".into());
-    let app = router(db, &static_dir, secure_cookies, google, places, rates)
+    let maps = maps::from_env(db.clone());
+    let app = router(db, &static_dir, secure_cookies, google, rates, maps)
         .layer(TraceLayer::new_for_http());
 
     let port: u16 = std::env::var("PORT")
@@ -82,8 +85,8 @@ fn router(
     static_dir: &str,
     secure_cookies: bool,
     google: Option<google::Google>,
-    places: places::Places,
     rates: rates::Rates,
+    maps: maps::SharedMaps,
 ) -> Router {
     // Client-side routes such as /login get index.html with a 200.
     let spa =
@@ -115,8 +118,9 @@ fn router(
             attempts: auth::Attempts::default(),
             secure_cookies,
             google,
-            places,
+            places: places::Places::new(),
             rates,
+            maps,
         })
 }
 

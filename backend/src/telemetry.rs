@@ -60,21 +60,23 @@ async fn count_rows(db: PgPool) {
     let mut tick = interval(Duration::from_secs(60));
     loop {
         tick.tick().await;
-        let counts = sqlx::query_as::<_, (i64, i64, i64, i32)>(
+        let counts = sqlx::query_as::<_, (i64, i64, i64, i32, i32)>(
             "SELECT (SELECT count(*) FROM users),
                     (SELECT count(*) FROM trips),
                     (SELECT count(*) FROM stops),
-                    COALESCE((SELECT requests FROM google_usage
-                              WHERE day = (now() AT TIME ZONE 'utc')::date), 0)",
+                    COALESCE(u.requests, 0), COALESCE(u.routes, 0)
+             FROM (SELECT 1) one
+             LEFT JOIN google_usage u ON u.day = (now() AT TIME ZONE 'utc')::date",
         )
         .fetch_one(&db)
         .await;
         match counts {
-            Ok((users, trips, stops, google)) => {
+            Ok((users, trips, stops, places, routes)) => {
                 gauge!("itinerary_users").set(users as f64);
                 gauge!("itinerary_trips").set(trips as f64);
                 gauge!("itinerary_stops").set(stops as f64);
-                gauge!("google_places_requests_today").set(google as f64);
+                gauge!("google_places_requests_today").set(places as f64);
+                gauge!("google_routes_requests_today").set(routes as f64);
             }
             Err(e) => tracing::warn!("counting rows for metrics failed: {e:#}"),
         }

@@ -158,11 +158,19 @@ textarea { resize: vertical; }
 .route li > div > a { font-size: 0.95rem; }
 .route .notes { white-space: pre-line; }
 /* The credit's look is set by Google's attribution rules. */
-.google-address { font-size: 0.95rem; }
-.google-credit { margin-left: 0.4rem; color: #5e5e5e; font: 400 0.8rem Roboto, sans-serif; letter-spacing: normal; white-space: nowrap; }
+.map-address { font-size: 0.95rem; }
+.map-credit { margin-left: 0.4rem; color: #5e5e5e; font: 400 0.8rem Roboto, sans-serif; letter-spacing: normal; white-space: nowrap; }
 .route .any { color: var(--muted); font-size: 0.85rem; line-height: 1.2; }
 .route li > .text-button { align-self: start; margin-left: -1.6rem; padding: 0.1rem 0 0.5rem; }
 .route .editing { display: block; }
+/* Travel time between two stops, along the route line. */
+.route .leg { display: block; padding: 0.1rem 0 0.1rem 5.8rem; color: var(--muted); font-size: 0.88rem; }
+.route .leg:empty { padding-block: 0; }
+.route .leg::after { content: none; }
+.route .leg:first-child::before { top: 0; }
+.route .leg > :first-child { display: flex; flex-direction: column; width: fit-content; color: inherit; }
+.route .leg .map-credit { margin: 0; }
+.lane .route .leg { padding-left: 5.2rem; }
 .route .editing::before, .route .editing::after { content: none; }
 .route li:only-child::before { content: none; }
 .stop-form { margin: 1rem 0; padding: 1.25rem; border-radius: 12px; background: var(--land); }

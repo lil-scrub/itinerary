@@ -5,6 +5,8 @@ export type User = {
   home_country: string | null
   /** Follows from the country. */
   home_currency: string | null
+  /** Also see public transport times between stops. */
+  show_transit: boolean
 }
 export type Country = { code: string; currency: string }
 
@@ -36,8 +38,8 @@ export type Stop = {
   address: string
   notes: string
   link: string
-  /** Set when Google Maps can supply the address, which we may show but not save. */
-  google_place_id: string | null
+  /** Set when the map service can supply the address, which we may show but not save. */
+  place_id: string | null
   added_by_id: number | null
   added_by: string | null
   version: number
@@ -45,7 +47,7 @@ export type Stop = {
   people: number[] | null
 }
 export type Person = { id: number; name: string; user_id: number | null }
-export type StopInput = Pick<Stop, 'day' | 'start_time' | 'duration_minutes' | 'title' | 'address' | 'notes' | 'link' | 'google_place_id' | 'people'>
+export type StopInput = Pick<Stop, 'day' | 'start_time' | 'duration_minutes' | 'title' | 'address' | 'notes' | 'link' | 'place_id' | 'people'>
 export type TripDetail = Trip & { people: Person[]; stops: Stop[] }
 
 export type Invite = Pick<Trip, 'name' | 'destination' | 'start_date' | 'end_date'> & { owner: string }
@@ -92,7 +94,7 @@ export const providers = () => request<{ google: boolean }>('GET', '/auth/provid
 export const me = () => request<User>('GET', '/auth/me')
 
 export const listCountries = () => request<Country[]>('GET', '/account/countries')
-export const updateAccount = (body: Pick<User, 'home_country'>) => request<User>('PUT', '/account', body)
+export const updateAccount = (body: Pick<User, 'home_country' | 'show_transit'>) => request<User>('PUT', '/account', body)
 
 export const listTrips = () => request<Trip[]>('GET', '/trips')
 export const createTrip = (body: TripInput) => request<Trip>('POST', '/trips', body)
@@ -110,9 +112,19 @@ export const deleteStop = (trip: number, stop: number) => request<void>('DELETE'
 
 /** Reads a place from a Google Maps link. The title or address is empty when the link doesn't have one. */
 export const importPlace = (link: string) =>
-  request<Pick<Stop, 'title' | 'address' | 'link' | 'google_place_id'>>('POST', '/places', { link })
-export const googleAddress = (trip: number, stop: number) =>
-  request<{ address: string | null }>('GET', `/trips/${trip}/stops/${stop}/address`)
+  request<Pick<Stop, 'title' | 'address' | 'link' | 'place_id'>>('POST', '/places', { link })
+
+/** Where to see it on the map service's own site, and the credit its terms ask for. */
+export type MapLink = { url: string | null; credit: string | null }
+export type PlaceAddress = MapLink & { address: string }
+/** Null when the map service has no address for it. */
+export const placeAddress = (trip: number, stop: number) =>
+  request<PlaceAddress | { address: null }>('GET', `/trips/${trip}/stops/${stop}/address`).then((r) => (r.address === null ? null : (r as PlaceAddress)))
+
+/** Minutes from one stop to another. Driving and transit are only looked up for walks of 15 minutes or more. */
+export type Leg = MapLink & { walk: number | null; drive: number | null; transit: number | null }
+export const travelTime = (trip: number, from: number, to: number) =>
+  request<Leg>('GET', `/trips/${trip}/travel/${from}/${to}`)
 
 export const addPerson = (trip: number, name: string) => request<void>('POST', `/trips/${trip}/people`, { name })
 export const renamePerson = (trip: number, person: number, name: string) =>

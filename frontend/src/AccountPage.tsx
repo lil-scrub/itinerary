@@ -5,6 +5,7 @@ import { currencyName } from './currencies'
 export default function AccountPage({ user, onSaved }: { user: api.User; onSaved: (user: api.User) => void }) {
   const [countries, setCountries] = useState<(api.Country & { name: string })[]>()
   const [country, setCountry] = useState(user.home_country ?? '')
+  const [transit, setTransit] = useState(user.show_transit)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -26,7 +27,7 @@ export default function AccountPage({ user, onSaved }: { user: api.User; onSaved
     setBusy(true)
     setError('')
     try {
-      onSaved(await api.updateAccount({ home_country: country || null }))
+      onSaved(await api.updateAccount({ home_country: country || null, show_transit: transit }))
       setSaved(true)
     } catch (err) {
       setError((err as Error).message)
@@ -58,6 +59,17 @@ export default function AccountPage({ user, onSaved }: { user: api.User; onSaved
             <small>
               {currency ? `Trips show you exchange rates in ${currencyName(currency)}.` : 'Sets the currency your trips show exchange rates in.'}
             </small>
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={transit}
+              onChange={(e) => {
+                setTransit(e.target.checked)
+                setSaved(false)
+              }}
+            />
+            Show public transport times between stops
           </label>
           {error && <p className="error" role="alert">{error}</p>}
           <div className="actions">

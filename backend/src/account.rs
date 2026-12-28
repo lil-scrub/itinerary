@@ -1,4 +1,5 @@
-//! Account settings. For now that's the home country, which decides someone's home currency.
+//! Account settings: the home country, which decides someone's home currency, and whether they
+//! see public transport times.
 
 use axum::{
     extract::State,
@@ -53,6 +54,8 @@ struct Country {
 #[derive(Deserialize)]
 struct Settings {
     home_country: Option<String>,
+    /// Left as it was when missing.
+    show_transit: Option<bool>,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -88,10 +91,12 @@ async fn update(
         ));
     }
     let user = sqlx::query_as(
-        "UPDATE users SET home_country = $2 WHERE id = $1 RETURNING id, email, name, home_country",
+        "UPDATE users SET home_country = $2, show_transit = COALESCE($3, show_transit) WHERE id = $1
+         RETURNING id, email, name, home_country, show_transit",
     )
     .bind(user.id)
     .bind(input.home_country)
+    .bind(input.show_transit)
     .fetch_one(&state.db)
     .await?;
     Ok(Json(user))

@@ -65,9 +65,21 @@ Off until `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set: in `.env` at th
 
 "Add a stop" can import a place from a Google Maps link. That works without a key, but many links have no address. To show addresses for those, set `GOOGLE_MAPS_API_KEY` in the same two `.env` files as above. In the Google Cloud console, turn on billing and "Places API (New)", restrict the key to that API, and set a daily quota as a backstop.
 
-Lookups go through a queue, two at a time, and stop at 300 billable requests a day (`DAILY_LIMIT` in `backend/src/places.rs`), which stays under the 10,000 a month Google gives free. After that, stops show no Google address until midnight UTC. The `google_usage` table has the daily counts.
+Lookups go through a queue, four at a time, and stop at 300 billable requests a day (`DAILY_LIMIT` in `backend/src/maps/google.rs`), which stays under the 10,000 a month Google gives free. After that, stops show no Google address until midnight UTC. The `google_usage` table has the daily counts.
 
 Google's terms allow storing a place's ID but not its address. So stops keep only the ID, and the address is fetched when a trip is opened and shown with a "Google Maps" credit. The terms also require the site to have a public privacy policy and terms of use that refer to Google's.
+
+## Map services
+
+Addresses, travel times and map links all go through the `Maps` trait in `backend/src/maps/mod.rs`, so the app never calls Google directly. `maps/google.rs` is the Google version. Without a key the app uses `NoMaps`, which looks nothing up. To switch to another service, implement `Maps` in a new file next to `google.rs` and choose it in `maps::from_env`. The frontend shows whatever links and credit the service returns.
+
+Place IDs only work with the service that issued them, so each stop records which one that was (`stops.place_provider`). After a switch, IDs from the old service are hidden and nothing is sent to the new one. They come back if you switch back, unless someone edits the stop in the meantime. Importing still reads Google Maps links, since that's what people paste. Only the lookup for a link's place goes through the trait.
+
+## Travel times
+
+Each trip shows how long it takes to get from one stop to the next. Under 15 minutes on foot it shows the walk. Otherwise it shows the drive, plus public transport for people who turn that on in their account settings. These come from Google's Routes API with the same `GOOGLE_MAPS_API_KEY`. In the Google Cloud console, turn on "Routes API" and add it to the key's API restrictions. Without a key, no travel times are shown.
+
+Google's terms don't allow storing route times, so the browser looks up each leg when it scrolls into view and keeps it until the page closes. Routes has its own cap of 300 billable requests a day (the same `DAILY_LIMIT`), counted in the `routes` column of `google_usage`. A leg costs one request if it's walkable and two or three if not. Public transport times are for leaving now, because stop times don't carry a time zone.
 
 ## Exchange rates
 
@@ -81,7 +93,7 @@ Repository secrets used by CI: `DROPLET_HOST`, `DROPLET_USER`, `DROPLET_SSH_KEY`
 
 ## Monitoring
 
-Grafana is at https://grafana.scottlapaglia.com (user `admin`; the password is in `~/monitoring/.env` on the droplet). The "Itinerary" dashboard shows requests, latency and errors per route, Google lookups against the daily cap, exchange rate lookups, Postgres and the app's containers. "Droplet" shows the host and every container.
+Grafana is at https://grafana.scottlapaglia.com (user `admin`; the password is in `~/monitoring/.env` on the droplet). The "Itinerary" dashboard shows requests, latency and errors per route, Google lookups against the daily cap (`google_routes_requests_today` and `google_routes_requests_total` are exported for travel times too), exchange rate lookups, Postgres and the app's containers. "Droplet" shows the host and every container.
 
 The server serves Prometheus metrics on `METRICS_ADDR` (`:9464` in production), a separate port that Caddy doesn't route, so only Prometheus on the `monitoring` network can reach it. Locally it's off. `itinerary-db-exporter` in `deploy/compose.prod.yaml` covers Postgres. The Prometheus and Grafana stack is shared by every app on the droplet and lives in `~/monitoring` there.
 

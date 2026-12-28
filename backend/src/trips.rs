@@ -14,7 +14,7 @@ use crate::{
     auth::{random_token, User},
     changes,
     error::AppError,
-    places,
+    maps::{self, Leg, Maps, Place},
     rates::{self, Rate},
     AppState,
 };
@@ -35,7 +35,8 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/{trip}/stops", post(create_stop))
         .route("/{trip}/stops/{stop}", put(update_stop).delete(remove_stop))
-        .route("/{trip}/stops/{stop}/address", get(google_address))
+        .route("/{trip}/stops/{stop}/address", get(place_address))
+        .route("/{trip}/travel/{from}/{to}", get(travel_time))
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -65,7 +66,8 @@ struct Stop {
     address: String,
     notes: String,
     link: String,
-    google_place_id: Option<String>,
+    /// From the current map service. Ones from another service are left out.
+    place_id: Option<String>,
     added_by_id: Option<i64>,
     added_by: Option<String>,
     version: i32,
@@ -116,7 +118,7 @@ struct StopInput {
     notes: String,
     #[serde(default)]
     link: String,
-    google_place_id: Option<String>,
+    place_id: Option<String>,
     /// Traveler IDs, or null for the whole group.
     people: Option<Vec<i64>>,
 }
@@ -186,7 +188,8 @@ async fn show(
     let trip = find_trip(&state.db, trip, user.id).await?;
     let stops = sqlx::query_as(
         "SELECT s.id, s.day, s.start_time, s.duration_minutes, s.title, s.address, s.notes, s.link,
-                s.google_place_id, s.created_by AS added_by_id, u.name AS added_by, s.version,
+                CASE WHEN s.place_provider = $2 THEN s.place_id END AS place_id,
+                s.created_by AS added_by_id, u.name AS added_by, s.version,
                 CASE WHEN NOT s.for_everyone THEN ARRAY(
                     SELECT traveler_id FROM stop_travelers WHERE stop_id = s.id ORDER BY 1
                 ) END AS people
@@ -194,6 +197,7 @@ async fn show(
          WHERE s.trip_id = $1 ORDER BY s.day, s.start_time NULLS LAST, s.id",
     )
     .bind(trip.id)
+    .bind(state.maps.name())
     .fetch_all(&state.db)
     .await?;
     let people =
@@ -275,12 +279,12 @@ async fn create_stop(
     Json(input): Json<StopInput>,
 ) -> Result<StatusCode, AppError> {
     find_trip(&state.db, trip, user.id).await?;
-    let input = input.cleaned()?;
+    let input = input.cleaned(&*state.maps)?;
     let mut tx = state.db.begin().await?;
     check_day(&mut tx, trip, input.day).await?;
     let stop: i64 = sqlx::query_scalar(
-        "INSERT INTO stops (trip_id, day, start_time, title, address, notes, link, created_by, duration_minutes, google_place_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
+        "INSERT INTO stops (trip_id, day, start_time, title, address, notes, link, created_by, duration_minutes, place_id, place_provider)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id",
     )
     .bind(trip)
     .bind(input.day)
@@ -291,7 +295,8 @@ async fn create_stop(
     .bind(&input.link)
     .bind(user.id)
     .bind(input.duration_minutes)
-    .bind(&input.google_place_id)
+    .bind(&input.place_id)
+    .bind(input.place_id.as_ref().map(|_| state.maps.name()))
     .fetch_one(&mut *tx)
     .await?;
     set_people(&mut tx, trip, stop, input.people).await?;
@@ -307,7 +312,7 @@ async fn update_stop(
 ) -> Result<StatusCode, AppError> {
     find_trip(&state.db, trip, user.id).await?;
     let version = input.version;
-    let input = input.stop.cleaned()?;
+    let input = input.stop.cleaned(&*state.maps)?;
     let mut tx = state.db.begin().await?;
     check_day(&mut tx, trip, input.day).await?;
     let before: Option<(NaiveDate, Option<NaiveTime>)> = sqlx::query_as(
@@ -319,7 +324,8 @@ async fn update_stop(
     .await?;
     let updated = sqlx::query(
         "UPDATE stops SET day = $4, start_time = $5, title = $6, address = $7, notes = $8,
-                link = $9, duration_minutes = $10, google_place_id = $11, version = version + 1
+                link = $9, duration_minutes = $10, place_id = $11,
+                place_provider = $12, version = version + 1
          WHERE id = $1 AND trip_id = $2 AND version = $3",
     )
     .bind(stop)
@@ -332,7 +338,8 @@ async fn update_stop(
     .bind(&input.notes)
     .bind(&input.link)
     .bind(input.duration_minutes)
-    .bind(&input.google_place_id)
+    .bind(&input.place_id)
+    .bind(input.place_id.as_ref().map(|_| state.maps.name()))
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -376,34 +383,83 @@ async fn remove_stop(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Google's address for a stop that has none of its own. Fetched every time, because Google's
-/// terms don't allow storing it.
-async fn google_address(
+/// The map service's address for a stop that has none of its own. Fetched every time, because
+/// services tend not to let us store it.
+async fn place_address(
     user: User,
     State(state): State<AppState>,
     Path((trip, stop)): Path<(i64, i64)>,
 ) -> Result<Json<Value>, AppError> {
     find_trip(&state.db, trip, user.id).await?;
-    let place: Option<String> = sqlx::query_scalar(
-        "SELECT google_place_id FROM stops
-         WHERE id = $1 AND trip_id = $2 AND address = '' AND google_place_id IS NOT NULL",
+    let place: Option<(String, String)> = sqlx::query_as(
+        "SELECT place_id, title FROM stops
+         WHERE id = $1 AND trip_id = $2 AND address = '' AND place_provider = $3",
     )
     .bind(stop)
     .bind(trip)
+    .bind(state.maps.name())
     .fetch_optional(&state.db)
     .await?;
-    let address = match place {
-        Some(id) => state
-            .places
-            .address(&state.db, &id)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!("Google address lookup failed: {e:#}");
-                None
-            }),
-        None => None,
+    let Some((id, title)) = place else {
+        return Ok(Json(json!({ "address": null })));
     };
-    Ok(Json(json!({ "address": address })))
+    let address = state.maps.address(&id).await.unwrap_or_else(|e| {
+        tracing::warn!("address lookup failed: {e:#}");
+        None
+    });
+    Ok(Json(match address {
+        Some(address) => json!({
+            "address": address,
+            "url": state.maps.place_url(&id, &title),
+            "credit": state.maps.credit(),
+        }),
+        None => json!({ "address": null }),
+    }))
+}
+
+/// How long it takes to get from one stop to the next. Fetched every time, because services tend
+/// not to let us store it. Empty when either stop has no address or there's no route.
+async fn travel_time(
+    user: User,
+    State(state): State<AppState>,
+    Path((trip, from, to)): Path<(i64, i64, i64)>,
+) -> Result<Json<Leg>, AppError> {
+    find_trip(&state.db, trip, user.id).await?;
+    let found: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, title, address, CASE WHEN place_provider = $4 THEN place_id END
+         FROM stops WHERE trip_id = $1 AND id IN ($2, $3)",
+    )
+    .bind(trip)
+    .bind(from)
+    .bind(to)
+    .bind(state.maps.name())
+    .fetch_all(&state.db)
+    .await?;
+    let place = |stop| {
+        let (_, name, address, id) = found.iter().find(|s| s.0 == stop)?;
+        match (address.as_str(), id) {
+            ("", Some(id)) => Some(Place::Id { id, name }),
+            ("", None) => None,
+            (address, _) => Some(Place::Address(address)),
+        }
+    };
+    let (Some(from), Some(to)) = (place(from), place(to)) else {
+        return Ok(Json(Leg::default()));
+    };
+    let same = match (from, to) {
+        (Place::Id { id: a, .. }, Place::Id { id: b, .. }) => a == b,
+        _ => from == to,
+    };
+    if same {
+        return Ok(Json(Leg::default()));
+    }
+    let leg = maps::leg(&*state.maps, from, to, user.show_transit)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("travel time lookup failed: {e:#}");
+            Leg::default()
+        });
+    Ok(Json(leg))
 }
 
 /// The rate between the trip's currency and the person's own, or the trip's home currency if they
@@ -696,7 +752,7 @@ pub fn name_taken() -> AppError {
 }
 
 impl StopInput {
-    fn cleaned(self) -> Result<Self, AppError> {
+    fn cleaned(self, maps: &dyn Maps) -> Result<Self, AppError> {
         let title = text(&self.title, 150, "Keep the title under 150 characters.")?;
         if title.is_empty() {
             return Err(invalid("Give the stop a title."));
@@ -708,9 +764,9 @@ impl StopInput {
             return Err(invalid("Durations can be from 1 minute to 24 hours."));
         }
         if self
-            .google_place_id
+            .place_id
             .as_deref()
-            .is_some_and(|id| !places::is_id(id))
+            .is_some_and(|id| !maps.is_place_id(id))
         {
             return Err(invalid("That place didn't import properly. Try again."));
         }

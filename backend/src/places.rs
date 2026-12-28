@@ -1,35 +1,20 @@
 //! Reads a place's name and address out of a Google Maps link, to fill in a new stop.
 //!
 //! Short share links are followed first, and only to hosts Google owns. Many links have no
-//! address. For those, with an API key, we find the place's ID and look the address up whenever
-//! it's shown. Google's terms allow storing the ID but not the address.
+//! address. For those, the map service may find the place's ID from its name and pin, and the
+//! address is looked up whenever it's shown.
 
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{future::Future, time::Duration};
 
-use anyhow::{bail, Context};
+use anyhow::Context;
 use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
-use metrics::{counter, gauge};
 use percent_encoding::percent_decode_str;
 use reqwest::{header::LOCATION, redirect::Policy, Url};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
-use sqlx::PgPool;
-use tokio::{
-    sync::{Semaphore, SemaphorePermit},
-    time::timeout,
-};
 
-use crate::{auth::User, error::AppError, AppState};
+use crate::{auth::User, error::AppError, maps::Location, AppState};
 
 const MAX_HOPS: usize = 5;
-/// How far Google's match can be from the pin in the link and still be the same place.
-const MAX_METERS: f64 = 500.0;
-/// Billable requests a day for the whole site. The first 10,000 a month are free, and even a
-/// 31-day month comes to 9,300.
-const DAILY_LIMIT: i32 = 300;
-/// Lookups running at once. The rest queue, and give up after a while without costing anything.
-const AT_ONCE: usize = 2;
-const MAX_WAIT: Duration = Duration::from_secs(15);
 const NOT_A_PLACE: AppError = AppError::Client(
     StatusCode::UNPROCESSABLE_ENTITY,
     "Couldn't find a place in that link. In Google Maps, open the place, tap Share and copy the link.",
@@ -39,38 +24,14 @@ pub fn routes() -> Router<AppState> {
     Router::new().route("/", post(import))
 }
 
+/// Follows short links.
 #[derive(Clone)]
 pub struct Places {
     http: reqwest::Client,
-    /// Without a key, links still import but missing addresses stay missing.
-    key: Option<String>,
-    api_url: String,
-    queue: Arc<Semaphore>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-struct Location {
-    latitude: f64,
-    longitude: f64,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct Details {
-    location: Option<Location>,
-    formatted_address: Option<String>,
 }
 
 impl Places {
-    pub fn from_env() -> Self {
-        let key = std::env::var("GOOGLE_MAPS_API_KEY").ok();
-        Self::new(
-            key.map(|k| k.trim().to_owned()).filter(|k| !k.is_empty()),
-            "https://places.googleapis.com/v1".into(),
-        )
-    }
-
-    pub fn new(key: Option<String>, api_url: String) -> Self {
+    pub fn new() -> Self {
         Self {
             // Redirects are off so each hop can be checked before it's requested.
             http: reqwest::Client::builder()
@@ -78,144 +39,8 @@ impl Places {
                 .timeout(Duration::from_secs(5))
                 .build()
                 .expect("static client settings"),
-            key,
-            api_url,
-            queue: Arc::new(Semaphore::new(AT_ONCE)),
         }
     }
-
-    /// A place in the queue of lookups, or an error after waiting too long.
-    async fn turn(&self) -> anyhow::Result<SemaphorePermit<'_>> {
-        let waiting = gauge!("google_places_queue_waiting");
-        waiting.increment(1);
-        let turn = timeout(MAX_WAIT, self.queue.acquire()).await;
-        waiting.decrement(1);
-        let Ok(turn) = turn else {
-            counter!("google_places_queue_timeouts_total").increment(1);
-            bail!("queue is too long");
-        };
-        Ok(turn?)
-    }
-
-    /// The current address, or None if there's no key or Google doesn't have one.
-    pub async fn address(&self, db: &PgPool, id: &str) -> anyhow::Result<Option<String>> {
-        let Some(key) = &self.key else {
-            return Ok(None);
-        };
-        let _turn = self.turn().await?;
-        Ok(self
-            .details(db, key, id, "formattedAddress")
-            .await?
-            .formatted_address)
-    }
-
-    /// Asking only for IDs keeps the search free. The ID alone can't show whether it's the right
-    /// place, so its location is checked against the link's.
-    async fn find_id(
-        &self,
-        db: &PgPool,
-        name: &str,
-        pin: Location,
-    ) -> anyhow::Result<Option<String>> {
-        #[derive(Deserialize)]
-        struct Found {
-            #[serde(default)]
-            places: Vec<Id>,
-        }
-        #[derive(Deserialize)]
-        struct Id {
-            id: String,
-        }
-        let Some(key) = &self.key else {
-            return Ok(None);
-        };
-        let _turn = self.turn().await?;
-        let found: Found = self
-            .http
-            .post(format!("{}/places:searchText", self.api_url))
-            .header("X-Goog-Api-Key", key)
-            .header("X-Goog-FieldMask", "places.id")
-            .json(&json!({
-                "textQuery": name,
-                "pageSize": 1,
-                "locationBias": { "circle": { "center": pin, "radius": MAX_METERS } },
-            }))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        let Some(Id { id }) = found.places.into_iter().next().filter(|p| is_id(&p.id)) else {
-            return Ok(None);
-        };
-        let location = self.details(db, key, &id, "location").await?.location;
-        Ok(location
-            .is_some_and(|l| meters(l, pin) <= MAX_METERS)
-            .then_some(id))
-    }
-
-    /// The only billable request, so every one is counted first, even if it then fails.
-    async fn details(
-        &self,
-        db: &PgPool,
-        key: &str,
-        id: &str,
-        fields: &str,
-    ) -> anyhow::Result<Details> {
-        let counted = sqlx::query(
-            "INSERT INTO google_usage AS u (day, requests)
-             VALUES ((now() AT TIME ZONE 'utc')::date, 1)
-             ON CONFLICT (day) DO UPDATE SET requests = u.requests + 1 WHERE u.requests < $1",
-        )
-        .bind(DAILY_LIMIT)
-        .execute(db)
-        .await?
-        .rows_affected();
-        let result = |r: &'static str| counter!("google_places_requests_total", "result" => r);
-        if counted == 0 {
-            result("over_limit").increment(1);
-            bail!("reached today's limit of {DAILY_LIMIT} requests");
-        }
-        let res = self
-            .http
-            .get(format!("{}/places/{id}", self.api_url))
-            .header("X-Goog-Api-Key", key)
-            .header("X-Goog-FieldMask", fields)
-            .send()
-            .await;
-        let res = match res {
-            Ok(res) => res,
-            Err(e) => {
-                result("failed").increment(1);
-                return Err(e.into());
-            }
-        };
-        // IDs stop working when a place closes or moves.
-        if res.status() == StatusCode::NOT_FOUND {
-            result("not_found").increment(1);
-            return Ok(Details::default());
-        }
-        let details = async { anyhow::Ok(res.error_for_status()?.json().await?) }.await;
-        result(if details.is_ok() { "ok" } else { "failed" }).increment(1);
-        details
-    }
-}
-
-/// IDs go into a URL, so nothing but the characters Google uses.
-pub fn is_id(id: &str) -> bool {
-    (1..=1000).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-/// Close enough over short distances, which is all it's for.
-fn meters(a: Location, b: Location) -> f64 {
-    let north = (a.latitude - b.latitude).to_radians();
-    // The short way around, for places either side of the date line.
-    let east = (a.longitude - b.longitude + 540.0).rem_euclid(360.0) - 180.0;
-    let east = east.to_radians() * a.latitude.to_radians().cos();
-    north.hypot(east) * 6_371_000.0
 }
 
 #[derive(Deserialize)]
@@ -229,8 +54,8 @@ struct Place {
     title: String,
     address: String,
     link: String,
-    /// Set when the link has no address but Google can supply one.
-    google_place_id: Option<String>,
+    /// Set when the link has no address but the map service can supply one.
+    place_id: Option<String>,
     #[serde(skip)]
     pin: Option<Location>,
 }
@@ -243,12 +68,12 @@ async fn import(
     let mut place = resolve(&input.link, |url| next_hop(&state.places.http, url)).await?;
     if let (true, Some(pin)) = (place.address.is_empty(), place.pin) {
         // The import is still useful without this, so don't fail over it.
-        place.google_place_id = state
-            .places
-            .find_id(&state.db, &place.title, pin)
+        place.place_id = state
+            .maps
+            .find_place(&place.title, pin)
             .await
             .unwrap_or_else(|e| {
-                tracing::warn!("Google place search failed: {e:#}");
+                tracing::warn!("place search failed: {e:#}");
                 None
             });
     }
@@ -289,7 +114,7 @@ where
                 title: title.chars().take(150).collect(),
                 address: address.chars().take(300).collect(),
                 link: start.into(),
-                google_place_id: None,
+                place_id: None,
                 pin: read_pin(&url),
             });
         }
@@ -480,14 +305,14 @@ mod tests {
                 title: "Louvre".into(),
                 address: "Paris".into(),
                 link: "https://maps.app.goo.gl/abc".into(),
-                google_place_id: None,
+                place_id: None,
                 pin: None,
             }
         );
     }
 
     #[test]
-    fn reads_the_pin_and_measures_from_it() {
+    fn reads_the_pin() {
         let pin = |link| read_pin(&Url::parse(link).unwrap());
         let found = pin("https://www.google.com/maps/place/teamLab+Planets/@35.6493088,139.7899867,18z/data=!4m6!3m5!1s0x60:0x6d!8m2!3d35.6491207!4d139.7897739!16s%2Fg%2F11!18m1!1e1?entry=tts").unwrap();
         assert_eq!((found.latitude, found.longitude), (35.6491207, 139.7897739));
@@ -499,15 +324,6 @@ mod tests {
             pin("https://www.google.com/maps/place/X/data=!3d95!4d2"),
             None
         );
-
-        let at = |latitude, longitude| Location {
-            latitude,
-            longitude,
-        };
-        // A thousandth of a degree north is 111 m, and east at 60° is half that.
-        assert!((meters(at(60.001, 0.0), at(60.0, 0.0)) - 111.2).abs() < 1.0);
-        assert!((meters(at(60.0, 0.001), at(60.0, 0.0)) - 55.6).abs() < 1.0);
-        assert!(meters(at(0.0, 179.9999), at(0.0, -179.9999)) < 30.0);
     }
 
     #[tokio::test]
