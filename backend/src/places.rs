@@ -8,12 +8,16 @@ use std::{future::Future, sync::Arc, time::Duration};
 
 use anyhow::{bail, Context};
 use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
+use metrics::{counter, gauge};
 use percent_encoding::percent_decode_str;
 use reqwest::{header::LOCATION, redirect::Policy, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
-use tokio::{sync::Semaphore, time::timeout};
+use tokio::{
+    sync::{Semaphore, SemaphorePermit},
+    time::timeout,
+};
 
 use crate::{auth::User, error::AppError, AppState};
 
@@ -80,14 +84,25 @@ impl Places {
         }
     }
 
+    /// A place in the queue of lookups, or an error after waiting too long.
+    async fn turn(&self) -> anyhow::Result<SemaphorePermit<'_>> {
+        let waiting = gauge!("google_places_queue_waiting");
+        waiting.increment(1);
+        let turn = timeout(MAX_WAIT, self.queue.acquire()).await;
+        waiting.decrement(1);
+        let Ok(turn) = turn else {
+            counter!("google_places_queue_timeouts_total").increment(1);
+            bail!("queue is too long");
+        };
+        Ok(turn?)
+    }
+
     /// The current address, or None if there's no key or Google doesn't have one.
     pub async fn address(&self, db: &PgPool, id: &str) -> anyhow::Result<Option<String>> {
         let Some(key) = &self.key else {
             return Ok(None);
         };
-        let _turn = timeout(MAX_WAIT, self.queue.acquire())
-            .await
-            .context("queue is too long")??;
+        let _turn = self.turn().await?;
         Ok(self
             .details(db, key, id, "formattedAddress")
             .await?
@@ -114,9 +129,7 @@ impl Places {
         let Some(key) = &self.key else {
             return Ok(None);
         };
-        let _turn = timeout(MAX_WAIT, self.queue.acquire())
-            .await
-            .context("queue is too long")??;
+        let _turn = self.turn().await?;
         let found: Found = self
             .http
             .post(format!("{}/places:searchText", self.api_url))
@@ -158,7 +171,9 @@ impl Places {
         .execute(db)
         .await?
         .rows_affected();
+        let result = |r: &'static str| counter!("google_places_requests_total", "result" => r);
         if counted == 0 {
+            result("over_limit").increment(1);
             bail!("reached today's limit of {DAILY_LIMIT} requests");
         }
         let res = self
@@ -167,12 +182,22 @@ impl Places {
             .header("X-Goog-Api-Key", key)
             .header("X-Goog-FieldMask", fields)
             .send()
-            .await?;
+            .await;
+        let res = match res {
+            Ok(res) => res,
+            Err(e) => {
+                result("failed").increment(1);
+                return Err(e.into());
+            }
+        };
         // IDs stop working when a place closes or moves.
         if res.status() == StatusCode::NOT_FOUND {
+            result("not_found").increment(1);
             return Ok(Details::default());
         }
-        Ok(res.error_for_status()?.json().await?)
+        let details = async { anyhow::Ok(res.error_for_status()?.json().await?) }.await;
+        result(if details.is_ok() { "ok" } else { "failed" }).increment(1);
+        details
     }
 }
 

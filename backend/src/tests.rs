@@ -174,6 +174,25 @@ async fn unknown_api_paths_are_404(db: PgPool) {
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
 
+#[sqlx::test]
+async fn metrics_label_requests_by_route_not_id(db: PgPool) {
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let _local = metrics::set_default_local_recorder(&recorder);
+
+    let app = app(db);
+    let (cookie, trip) = owner_with_trip(&app).await;
+    get(&app, &trip, &cookie).await;
+    call(&app, "GET", "/api/nope", None, Value::Null).await;
+
+    let out = handle.render();
+    assert!(out
+        .contains(r#"http_requests_total{method="GET",route="/api/trips/{trip}",status="200"} 1"#));
+    assert!(!out.contains(&format!("{trip}\"")));
+    // Unknown paths aren't routes, so scanners can't add series.
+    assert!(!out.contains("/api/nope"));
+}
+
 /// A stand-in for Google. The authorization code picks which profile comes back.
 async fn app_with_google(db: PgPool) -> Router {
     use axum::{

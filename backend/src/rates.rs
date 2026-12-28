@@ -8,6 +8,7 @@ use std::{
 };
 
 use chrono::NaiveDate;
+use metrics::counter;
 use serde::{Deserialize, Serialize};
 
 const KEEP: Duration = Duration::from_secs(60 * 60);
@@ -49,6 +50,7 @@ impl Rates {
         let known = self.cache.lock().unwrap().get(&pair).cloned();
         if let Some((fetched, rate)) = &known {
             if fetched.elapsed() < KEEP {
+                lookup("cached");
                 return Ok(rate.clone());
             }
         }
@@ -56,14 +58,19 @@ impl Rates {
             Ok(rate) => {
                 let entry = (Instant::now(), rate.clone());
                 self.cache.lock().unwrap().insert(pair, entry);
+                lookup("fetched");
                 Ok(rate)
             }
             Err(e) => match known {
                 Some((_, rate)) => {
                     tracing::warn!("exchange rate refresh failed, using the last one: {e:#}");
+                    lookup("stale");
                     Ok(rate)
                 }
-                None => Err(e),
+                None => {
+                    lookup("failed");
+                    Err(e)
+                }
             },
         }
     }
@@ -80,6 +87,10 @@ impl Rates {
         anyhow::ensure!(rate.rate > 0.0, "got a rate of {}", rate.rate);
         Ok(rate)
     }
+}
+
+fn lookup(result: &'static str) {
+    counter!("exchange_rate_lookups_total", "result" => result).increment(1);
 }
 
 /// Codes go into a URL. Whether the currency exists is up to the rate source.

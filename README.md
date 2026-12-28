@@ -79,6 +79,12 @@ Every push to `main` builds `ghcr.io/lil-scrub/itinerary` and deploys it to the 
 
 Repository secrets used by CI: `DROPLET_HOST`, `DROPLET_USER`, `DROPLET_SSH_KEY`.
 
+## Monitoring
+
+Grafana is at https://grafana.scottlapaglia.com (user `admin`; the password is in `~/monitoring/.env` on the droplet). The "Itinerary" dashboard shows requests, latency and errors per route, Google lookups against the daily cap, exchange rate lookups, Postgres and the app's containers. "Droplet" shows the host and every container.
+
+The server serves Prometheus metrics on `METRICS_ADDR` (`:9464` in production), a separate port that Caddy doesn't route, so only Prometheus on the `monitoring` network can reach it. Locally it's off. `itinerary-db-exporter` in `deploy/compose.prod.yaml` covers Postgres. The Prometheus and Grafana stack is shared by every app on the droplet and lives in `~/monitoring` there.
+
 ## Backups
 
 `itinerary-backup.timer` on the droplet dumps the database to `/var/backups/itinerary` at 18:00 UTC every night and keeps 30 days. The dumps stay on the droplet, so they cover mistakes and bad deploys but not losing the droplet itself.

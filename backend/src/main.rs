@@ -1,6 +1,6 @@
 use std::net::SocketAddr;
 
-use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
+use axum::{extract::State, http::StatusCode, middleware, routing::get, Json, Router};
 use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use tower_http::{
@@ -18,6 +18,7 @@ mod google;
 mod invites;
 mod places;
 mod rates;
+mod telemetry;
 #[cfg(test)]
 mod tests;
 mod trips;
@@ -49,6 +50,7 @@ async fn main() -> anyhow::Result<()> {
         .connect(&database_url)
         .await?;
     sqlx::migrate!("./migrations").run(&db).await?;
+    telemetry::start(db.clone()).await?;
 
     // In production the built frontend is baked into the image; in dev Vite serves it.
     let static_dir = std::env::var("STATIC_DIR").unwrap_or_else(|_| "../frontend/dist".into());
@@ -106,6 +108,7 @@ fn router(
 
     Router::new()
         .nest("/api", api)
+        .route_layer(middleware::from_fn(telemetry::track))
         .fallback_service(spa)
         .with_state(AppState {
             db,

@@ -11,6 +11,8 @@ fi
 sed -i '/^IMAGE_TAG=/d' .env
 echo "IMAGE_TAG=$tag" >> .env
 
+docker network inspect monitoring >/dev/null 2>&1 || docker network create monitoring
+
 docker compose pull
 docker compose up -d --remove-orphans
 docker image prune -f >/dev/null
