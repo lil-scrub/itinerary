@@ -19,7 +19,15 @@ fn app(db: PgPool) -> Router {
 }
 
 fn app_with_maps(db: PgPool, maps: SharedMaps) -> Router {
-    crate::router(db, "does-not-exist", true, None, no_rates(), maps)
+    crate::router(
+        db,
+        "does-not-exist",
+        true,
+        None,
+        Default::default(),
+        no_rates(),
+        maps,
+    )
 }
 
 /// No map service, so no addresses, travel times or requests.
@@ -255,6 +263,7 @@ async fn app_with_google(db: PgPool) -> Router {
         "does-not-exist",
         true,
         Some(google),
+        Default::default(),
         no_rates(),
         no_maps(),
     )
@@ -1223,7 +1232,15 @@ async fn trips_can_show_an_exchange_rate(db: PgPool) {
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
     let rates = crate::rates::Rates::new(url);
-    let app = crate::router(db, "does-not-exist", true, None, rates, no_maps());
+    let app = crate::router(
+        db,
+        "does-not-exist",
+        true,
+        None,
+        Default::default(),
+        rates,
+        no_maps(),
+    );
 
     // Off unless asked for.
     let (ana, trip) = owner_with_trip(&app).await;
@@ -1537,4 +1554,240 @@ async fn the_map_service_can_be_swapped(db: PgPool) {
         leg(2, 3).await,
         json!({ "walk": 30, "drive": 10, "transit": null, "url": null, "credit": "Atlas" })
     );
+}
+
+/// A request the way the mobile apps send it, with a bearer token once they have one.
+async fn app_call(
+    app: &Router,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Value,
+) -> Response {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-client", "app");
+    if let Some(token) = token {
+        req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let req = req.body(Body::from(body.to_string())).unwrap();
+    app.clone().oneshot(req).await.unwrap()
+}
+
+#[sqlx::test]
+async fn apps_get_a_bearer_token_instead_of_a_cookie(db: PgPool) {
+    let app = app(db);
+    let body = json!({ "name": "Ana", "email": "ana@example.com", "password": "correct horse" });
+    let res = app_call(&app, "POST", "/api/auth/signup", None, body).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    assert!(res.headers().get(header::SET_COOKIE).is_none());
+    let token = json_body(res).await["token"].as_str().unwrap().to_owned();
+
+    let res = app_call(&app, "GET", "/api/auth/me", Some(&token), Value::Null).await;
+    assert_eq!(json_body(res).await["email"], "ana@example.com");
+    let res = app_call(&app, "POST", "/api/auth/logout", Some(&token), Value::Null).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let res = app_call(&app, "GET", "/api/auth/me", Some(&token), Value::Null).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // Browsers never see the token, so page scripts can't read a session.
+    let body = json!({ "email": "ana@example.com", "password": "correct horse" });
+    let res = call(&app, "POST", "/api/auth/login", None, body).await;
+    assert!(session_cookie(&res).is_some());
+    assert!(json_body(res).await.get("token").is_none());
+}
+
+#[sqlx::test]
+async fn only_the_apps_origins_may_call_the_api_from_other_sites(db: PgPool) {
+    let app = app(db);
+    for (origin, allowed) in [
+        ("capacitor://localhost", true),
+        ("https://localhost", true),
+        ("https://evil.test", false),
+    ] {
+        let req = Request::builder()
+            .method("OPTIONS")
+            .uri("/api/trips")
+            .header(header::ORIGIN, origin)
+            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+            .header(
+                header::ACCESS_CONTROL_REQUEST_HEADERS,
+                "authorization,content-type,x-client",
+            )
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        let headers = res.headers();
+        let got = headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN);
+        assert_eq!(got.map(|v| v.to_str().unwrap()), allowed.then_some(origin));
+        assert!(headers
+            .get(header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
+            .is_none());
+    }
+}
+
+/// Test only: signs fake Google and Apple ID tokens. Its public half is served by `fake_keys`.
+const TEST_KEY: &str = include_str!("testdata/id_token_key.pem");
+const TEST_KEY_MODULUS: &str = "53knT-uYzhmRby_-oCdi3BDHooMO6ZuBGWS_LCScTxKORFFuVCvvqYIxl3buXywQ1UE5NrJKQpMT8oX4XIR5uDiyj4zYPQfYynvs0LCwl4Ca5wREoA3dgbjGpYOEZxnGJvqBnFL24mfv3Fz2kLdq4LVuyKNyzCoZ58wIKip1nVl1MqPy6yYJUu0MdsOMfRDsAaDn4oPQmDVRFJsi_ruL_CNE03dQqXUxAEbPgiFVgTrI2Cb80jZmlEqjfRrXbweuAPookjNZYifK4yovK69iaJqWXY3DVdfQ0JWkgBVmZqnBoDWQX2XiPMaLLU0IRG-EwZGhsGv8IX9uFzK1HnA2ZQ";
+
+/// Serves the test key the way Google and Apple publish theirs. Returns the URL.
+async fn fake_keys() -> String {
+    use axum::{routing::get, Json};
+    let keys = json!({ "keys": [{
+        "kty": "RSA", "kid": "k1", "alg": "RS256", "use": "sig",
+        "n": TEST_KEY_MODULUS, "e": "AQAB",
+    }] });
+    let fake = Router::new().route("/keys", get(move || async move { Json(keys) }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/keys", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+    url
+}
+
+fn id_token(kid: &str, claims: Value) -> String {
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some(kid.into());
+    let key = EncodingKey::from_rsa_pem(TEST_KEY.as_bytes()).unwrap();
+    encode(&header, &claims, &key).unwrap()
+}
+
+fn in_an_hour() -> i64 {
+    chrono::Utc::now().timestamp() + 3600
+}
+
+async fn app_with_native_sign_in(db: PgPool) -> Router {
+    use crate::native::{IdTokens, Verifier};
+    let keys = fake_keys().await;
+    let id_tokens = IdTokens {
+        google: Some(Verifier::new(&["https://accounts.google.com"], "web-client", &keys).unwrap()),
+        apple: Some(Verifier::new(&["https://appleid.apple.com"], "com.test.app", &keys).unwrap()),
+    };
+    crate::router(
+        db,
+        "does-not-exist",
+        true,
+        None,
+        id_tokens,
+        no_rates(),
+        no_maps(),
+    )
+}
+
+#[sqlx::test]
+async fn apps_sign_in_with_google_and_apple_id_tokens(db: PgPool) {
+    let app = app_with_native_sign_in(db.clone()).await;
+    let google = |claims: Value| json!({ "id_token": id_token("k1", claims) });
+    let ana = json!({
+        "iss": "https://accounts.google.com", "aud": "web-client", "exp": in_an_hour(),
+        "sub": "g1", "email": "Ana@example.com", "email_verified": true, "name": "Ana G",
+    });
+    let res = app_call(&app, "POST", "/api/auth/native/google", None, google(ana)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let me = json_body(res).await;
+    assert_eq!(me["name"], "Ana G");
+    let token = me["token"].as_str().unwrap();
+    let res = app_call(&app, "GET", "/api/auth/me", Some(token), Value::Null).await;
+    assert_eq!(json_body(res).await["email"], "ana@example.com");
+
+    // Apple sends the email flag as a string and the name only through the app. The same
+    // verified email signs in to the same account.
+    let apple = json!({ "id_token": id_token("k1", json!({
+        "iss": "https://appleid.apple.com", "aud": "com.test.app", "exp": in_an_hour(),
+        "sub": "a1", "email": "ana@example.com", "email_verified": "true",
+    })), "name": "Someone Else" });
+    let res = app_call(&app, "POST", "/api/auth/native/apple", None, apple).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["id"], me["id"]);
+
+    let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(users, 1);
+}
+
+#[sqlx::test]
+async fn apps_id_tokens_must_be_genuine_current_and_for_us(db: PgPool) {
+    let app = app_with_native_sign_in(db.clone()).await;
+    let base = json!({
+        "iss": "https://accounts.google.com", "aud": "web-client", "exp": in_an_hour(),
+        "sub": "g1", "email": "ana@example.com", "email_verified": true,
+    });
+    let with = |key: &str, value: Value| {
+        let mut claims = base.clone();
+        claims[key] = value;
+        id_token("k1", claims)
+    };
+    for (why, token) in [
+        ("someone else's app", with("aud", json!("other-client"))),
+        ("another issuer", with("iss", json!("https://evil.test"))),
+        (
+            "expired",
+            with("exp", json!(chrono::Utc::now().timestamp() - 3600)),
+        ),
+        ("unverified email", with("email_verified", json!(false))),
+        ("unknown key", id_token("k2", base.clone())),
+        ("not a token", "nope".into()),
+    ] {
+        let body = json!({ "id_token": token });
+        let res = app_call(&app, "POST", "/api/auth/native/google", None, body).await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{why}");
+    }
+    // Off when the server isn't set up for it.
+    let app = crate::router(
+        db,
+        "does-not-exist",
+        true,
+        None,
+        Default::default(),
+        no_rates(),
+        no_maps(),
+    );
+    let body = json!({ "id_token": id_token("k1", base) });
+    let res = app_call(&app, "POST", "/api/auth/native/apple", None, body).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn deleting_an_account_deletes_the_trips_it_owns(db: PgPool) {
+    let app = app(db.clone());
+    let (ana, trip) = owner_with_trip(&app).await;
+    let bea = session(&sign_up(&app, "bea@example.com").await);
+    let res = call(&app, "POST", "/api/trips", Some(&bea), lisbon()).await;
+    let beas_trip = json_body(res).await["id"].as_i64().unwrap();
+    // Ana is also on Bea's trip.
+    sqlx::query(
+        "INSERT INTO trip_members (trip_id, user_id, role)
+         SELECT $1, id, 'member' FROM users WHERE email = 'ana@example.com'",
+    )
+    .bind(beas_trip)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let res = call(&app, "DELETE", "/api/account", Some(&ana), Value::Null).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert!(set_cookie(&res).contains("Max-Age=0"));
+    let res = call(&app, "GET", "/api/auth/me", Some(&ana), Value::Null).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    let res = call(&app, "GET", &trip, Some(&bea), Value::Null).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let res = call(
+        &app,
+        "GET",
+        &format!("/api/trips/{beas_trip}"),
+        Some(&bea),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let users: Vec<String> = sqlx::query_scalar("SELECT email FROM users")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(users, ["bea@example.com"]);
 }

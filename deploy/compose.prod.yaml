@@ -17,6 +17,8 @@ services:
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       # Also from .env. Without it, imported stops only have the address in their link.
       GOOGLE_MAPS_API_KEY: ${GOOGLE_MAPS_API_KEY:-}
+      # The iOS app's bundle ID, which Sign in with Apple tokens are issued for.
+      APPLE_APP_ID: com.scottlapaglia.itinerary
       # Scraped by Prometheus over the `monitoring` network. Caddy only routes to 8080.
       METRICS_ADDR: 0.0.0.0:9464
     depends_on:

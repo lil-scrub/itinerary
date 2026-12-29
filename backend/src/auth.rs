@@ -13,7 +13,7 @@ use argon2::{
 };
 use axum::{
     extract::{FromRequestParts, State},
-    http::{request::Parts, HeaderMap, StatusCode},
+    http::{header::AUTHORIZATION, request::Parts, HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -26,6 +26,9 @@ use tokio::sync::Semaphore;
 use crate::{account::currency_of, error::AppError, AppState};
 
 const COOKIE: &str = "session";
+/// The mobile apps send `X-Client: app`. They get the session token in the response body and send
+/// it back as a bearer token, since their pages can't share the site's cookies.
+pub const CLIENT_HEADER: &str = "x-client";
 const SESSION_DAYS: i32 = 30;
 const MAX_ATTEMPTS: u32 = 20;
 const ATTEMPT_WINDOW: Duration = Duration::from_secs(10 * 60);
@@ -77,8 +80,7 @@ impl FromRequestParts<AppState> for User {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let signed_out = AppError::Client(StatusCode::UNAUTHORIZED, "Please log in.");
-        let jar = CookieJar::from_headers(&parts.headers);
-        let Some(cookie) = jar.get(COOKIE) else {
+        let Some(token) = session_token(&parts.headers) else {
             return Err(signed_out);
         };
         sqlx::query_as(
@@ -86,11 +88,34 @@ impl FromRequestParts<AppState> for User {
              FROM sessions s JOIN users u ON u.id = s.user_id
              WHERE s.token_hash = $1 AND s.expires_at > now()",
         )
-        .bind(token_hash(cookie.value()))
+        .bind(token_hash(&token))
         .fetch_optional(&state.db)
         .await?
         .ok_or(signed_out)
     }
+}
+
+/// The apps' bearer token, or else the browser's cookie.
+fn session_token(headers: &HeaderMap) -> Option<String> {
+    let bearer = headers
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    match bearer {
+        Some(token) => Some(token.trim().to_owned()),
+        None => CookieJar::from_headers(headers)
+            .get(COOKIE)
+            .map(|c| c.value().to_owned()),
+    }
+}
+
+/// What signing in returns. Only the apps get `token`, so page scripts never see a session.
+#[derive(Serialize)]
+pub struct SignedIn {
+    #[serde(flatten)]
+    pub user: User,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -111,7 +136,7 @@ async fn signup(
     headers: HeaderMap,
     jar: CookieJar,
     Json(body): Json<Signup>,
-) -> Result<(StatusCode, CookieJar, Json<User>), AppError> {
+) -> Result<(StatusCode, CookieJar, Json<SignedIn>), AppError> {
     let bad = |message| AppError::Client(StatusCode::UNPROCESSABLE_ENTITY, message);
     let name = body.name.trim();
     if name.is_empty() || name.chars().count() > 60 {
@@ -138,8 +163,8 @@ async fn signup(
         "That email already has an account. Log in instead.",
     ))?;
 
-    let jar = start_session(&state, jar, user.id).await?;
-    Ok((StatusCode::CREATED, jar, Json(user)))
+    let (jar, body) = sign_in(&state, &headers, jar, user).await?;
+    Ok((StatusCode::CREATED, jar, body))
 }
 
 async fn login(
@@ -147,7 +172,7 @@ async fn login(
     headers: HeaderMap,
     jar: CookieJar,
     Json(body): Json<Login>,
-) -> Result<(CookieJar, Json<User>), AppError> {
+) -> Result<(CookieJar, Json<SignedIn>), AppError> {
     state.attempts.check(&headers)?;
     let row = sqlx::query(
         "SELECT id, email, name, home_country, show_transit, password_hash FROM users WHERE email = $1",
@@ -171,23 +196,47 @@ async fn login(
             ))
         }
     };
-    let jar = start_session(&state, jar, user.id).await?;
-    Ok((jar, Json(user)))
+    sign_in(&state, &headers, jar, user).await
 }
 
 async fn logout(
     State(state): State<AppState>,
+    headers: HeaderMap,
     jar: CookieJar,
 ) -> Result<(CookieJar, StatusCode), AppError> {
-    if let Some(cookie) = jar.get(COOKIE) {
-        delete_session(&state.db, cookie.value()).await?;
+    if let Some(token) = session_token(&headers) {
+        delete_session(&state.db, &token).await?;
     }
-    let jar = jar.remove(Cookie::build(COOKIE).path("/"));
-    Ok((jar, StatusCode::NO_CONTENT))
+    Ok((clear_cookie(jar), StatusCode::NO_CONTENT))
+}
+
+pub fn clear_cookie(jar: CookieJar) -> CookieJar {
+    jar.remove(Cookie::build(COOKIE).path("/"))
 }
 
 async fn me(user: User) -> Json<User> {
     Json(user)
+}
+
+/// Starts a session as a cookie for browsers, or as a token in the body for the apps.
+pub async fn sign_in(
+    state: &AppState,
+    headers: &HeaderMap,
+    jar: CookieJar,
+    user: User,
+) -> Result<(CookieJar, Json<SignedIn>), AppError> {
+    if headers.get(CLIENT_HEADER).is_some_and(|v| v == "app") {
+        let token = new_session(&state.db, user.id).await?;
+        return Ok((
+            jar,
+            Json(SignedIn {
+                user,
+                token: Some(token),
+            }),
+        ));
+    }
+    let jar = start_session(state, jar, user.id).await?;
+    Ok((jar, Json(SignedIn { user, token: None })))
 }
 
 pub async fn start_session(
@@ -195,24 +244,11 @@ pub async fn start_session(
     jar: CookieJar,
     user_id: i64,
 ) -> Result<CookieJar, AppError> {
-    // Replace whatever session this browser had, and clear out expired ones.
+    // Replace whatever session this browser had.
     if let Some(old) = jar.get(COOKIE) {
         delete_session(&state.db, old.value()).await?;
     }
-    sqlx::query("DELETE FROM sessions WHERE expires_at < now()")
-        .execute(&state.db)
-        .await?;
-
-    let token = random_token();
-    sqlx::query(
-        "INSERT INTO sessions (token_hash, user_id, expires_at)
-         VALUES ($1, $2, now() + make_interval(days => $3))",
-    )
-    .bind(token_hash(&token))
-    .bind(user_id)
-    .bind(SESSION_DAYS)
-    .execute(&state.db)
-    .await?;
+    let token = new_session(&state.db, user_id).await?;
 
     let mut cookie = Cookie::new(COOKIE, token);
     cookie.set_path("/");
@@ -221,6 +257,108 @@ pub async fn start_session(
     cookie.set_secure(state.secure_cookies);
     cookie.set_max_age(time::Duration::days(SESSION_DAYS.into()));
     Ok(jar.add(cookie))
+}
+
+/// Also clears out expired sessions.
+async fn new_session(db: &PgPool, user_id: i64) -> sqlx::Result<String> {
+    sqlx::query("DELETE FROM sessions WHERE expires_at < now()")
+        .execute(db)
+        .await?;
+    let token = random_token();
+    sqlx::query(
+        "INSERT INTO sessions (token_hash, user_id, expires_at)
+         VALUES ($1, $2, now() + make_interval(days => $3))",
+    )
+    .bind(token_hash(&token))
+    .bind(user_id)
+    .bind(SESSION_DAYS)
+    .execute(db)
+    .await?;
+    Ok(token)
+}
+
+pub async fn find_user(db: &PgPool, id: i64) -> sqlx::Result<User> {
+    sqlx::query_as("SELECT id, email, name, home_country, show_transit FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_one(db)
+        .await
+}
+
+/// Services that can sign people in. Each keeps its own permanent ID for the account.
+#[derive(Clone, Copy)]
+pub enum Provider {
+    Google,
+    Apple,
+}
+
+impl Provider {
+    fn column(self) -> &'static str {
+        match self {
+            Self::Google => "google_sub",
+            Self::Apple => "apple_sub",
+        }
+    }
+}
+
+/// Someone a provider vouches for, having checked that they own the email.
+pub struct Identity {
+    pub sub: String,
+    pub email: String,
+    pub name: Option<String>,
+}
+
+/// None when the email's account is already linked to someone else at this provider.
+pub async fn find_or_create_user(
+    db: &PgPool,
+    provider: Provider,
+    identity: Identity,
+) -> anyhow::Result<Option<i64>> {
+    let column = provider.column();
+    let known = sqlx::query_scalar(&format!("SELECT id FROM users WHERE {column} = $1"))
+        .bind(&identity.sub)
+        .fetch_optional(db)
+        .await?;
+    if let Some(id) = known {
+        return Ok(Some(id));
+    }
+
+    let Some(email) = normalize_email(&identity.email) else {
+        anyhow::bail!("unusable email from the provider");
+    };
+    let name: String = identity
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| email.split('@').next().unwrap_or_default())
+        .chars()
+        .take(60)
+        .collect();
+
+    // Password signups never prove they own the email, but the provider does. So when a password
+    // account already has this email, drop its password and sessions: otherwise someone could
+    // register your address first and keep access after you sign in with Google or Apple.
+    let mut tx = db.begin().await?;
+    let id: Option<i64> = sqlx::query_scalar(&format!(
+        "INSERT INTO users (email, name, {column}) VALUES ($1, $2, $3)
+         ON CONFLICT (email) DO UPDATE SET {column} = EXCLUDED.{column}, password_hash = NULL
+         WHERE users.{column} IS NULL OR users.{column} = EXCLUDED.{column}
+         RETURNING id"
+    ))
+    .bind(email)
+    .bind(name)
+    .bind(&identity.sub)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(id) = id else {
+        return Ok(None);
+    };
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some(id))
 }
 
 async fn delete_session(db: &PgPool, token: &str) -> sqlx::Result<()> {

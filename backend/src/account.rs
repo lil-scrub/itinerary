@@ -7,9 +7,14 @@ use axum::{
     routing::{get, put},
     Json, Router,
 };
+use axum_extra::extract::cookie::CookieJar;
 use serde::{Deserialize, Serialize};
 
-use crate::{auth::User, error::AppError, AppState};
+use crate::{
+    auth::{clear_cookie, User},
+    error::AppError,
+    AppState,
+};
 
 /// Each currency, then the countries and territories that use it.
 #[rustfmt::skip]
@@ -59,7 +64,7 @@ struct Settings {
 }
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/", put(update)).route(
+    Router::new().route("/", put(update).delete(remove)).route(
         "/countries",
         get(|| async { Json(countries().collect::<Vec<_>>()) }),
     )
@@ -100,6 +105,29 @@ async fn update(
     .fetch_one(&state.db)
     .await?;
     Ok(Json(user))
+}
+
+/// The app stores require this. Trips they own are deleted for everyone on them. On other trips
+/// they stay as a name in the group, like someone who hasn't joined, and their stops stay too.
+async fn remove(
+    user: User,
+    State(state): State<AppState>,
+    jar: CookieJar,
+) -> Result<(CookieJar, StatusCode), AppError> {
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        "DELETE FROM trips WHERE id IN
+         (SELECT trip_id FROM trip_members WHERE user_id = $1 AND role = 'owner')",
+    )
+    .bind(user.id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok((clear_cookie(jar), StatusCode::NO_CONTENT))
 }
 
 #[cfg(test)]

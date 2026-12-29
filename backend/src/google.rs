@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 use crate::{
-    auth::{normalize_email, random_token, start_session},
+    auth::{find_or_create_user, random_token, start_session, Identity, Provider},
     error::AppError,
     AppState,
 };
@@ -114,7 +114,11 @@ struct Profile {
 }
 
 async fn providers(State(state): State<AppState>) -> Json<Value> {
-    Json(json!({ "google": state.google.is_some() }))
+    // The apps only offer Apple, and their own Google button, when the server can check them.
+    Json(json!({
+        "google": state.google.is_some(),
+        "apple": state.id_tokens.apple.is_some(),
+    }))
 }
 
 async fn start(
@@ -197,51 +201,14 @@ async fn sign_in(
     if !profile.email_verified {
         bail!("Google hasn't verified this email");
     }
-    find_or_create_user(db, profile).await
-}
-
-async fn find_or_create_user(db: &PgPool, profile: Profile) -> anyhow::Result<i64> {
-    let known = sqlx::query_scalar("SELECT id FROM users WHERE google_sub = $1")
-        .bind(&profile.sub)
-        .fetch_optional(db)
-        .await?;
-    if let Some(id) = known {
-        return Ok(id);
-    }
-
-    let email = normalize_email(&profile.email).context("unusable email from Google")?;
-    let name: String = profile
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| email.split('@').next().unwrap_or_default())
-        .chars()
-        .take(60)
-        .collect();
-
-    // Password signups never prove they own the email, but Google does. So when a password
-    // account already has this email, drop its password and sessions: otherwise someone could
-    // register your address first and keep access after you sign in with Google.
-    let mut tx = db.begin().await?;
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO users (email, name, google_sub) VALUES ($1, $2, $3)
-         ON CONFLICT (email) DO UPDATE SET google_sub = EXCLUDED.google_sub, password_hash = NULL
-         WHERE users.google_sub IS NULL OR users.google_sub = EXCLUDED.google_sub
-         RETURNING id",
-    )
-    .bind(email)
-    .bind(name)
-    .bind(&profile.sub)
-    .fetch_optional(&mut *tx)
-    .await?
-    .context("email belongs to a different Google account")?;
-    sqlx::query("DELETE FROM sessions WHERE user_id = $1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok(id)
+    let identity = Identity {
+        sub: profile.sub,
+        email: profile.email,
+        name: profile.name,
+    };
+    find_or_create_user(db, Provider::Google, identity)
+        .await?
+        .context("email belongs to a different Google account")
 }
 
 fn configured(state: &AppState) -> Result<&Google, AppError> {
