@@ -8,6 +8,7 @@ A collaborative itinerary planner to share with family and friends.
 
 ```
 frontend/   React + TypeScript (Vite). Calls the API at /api/*.
+mobile/     iOS and Android apps (Capacitor) that run the same frontend.
 backend/    Rust (axum + sqlx). Serves /api/* and, in production, the built frontend.
             migrations/ holds SQL migrations, which run automatically on startup.
 compose.yaml            Local Postgres for development.
@@ -84,6 +85,33 @@ Google's terms don't allow storing route times, so the browser looks up each leg
 ## Exchange rates
 
 "Edit trip" can turn on an exchange rate, shown at the top of the trip. Each person sees it in the currency of the home country in their account settings. People who haven't set one see the trip's own home currency. Rates come from [Frankfurter](https://frankfurter.dev), which is free and needs no key. The server keeps each rate in memory for an hour. They are daily reference rates, so banks and card companies will charge a little more. `frontend/src/currencies.ts` lists the currencies people can pick, and `backend/src/account.rs` has each country's currency.
+
+## Mobile apps
+
+`mobile/` wraps the frontend in native iOS and Android apps with [Capacitor](https://capacitorjs.com). There's no second copy of the UI: `mobile/vite.config.ts` builds `frontend/src`, swapping in `mobile/src/platform.ts` wherever the frontend imports its `platform.ts`. That file holds everything that differs in the apps:
+
+- **API calls** go to the live site by full URL, since the app's pages load from the phone (`capacitor://localhost` on iOS, `https://localhost` on Android). The server allows those two origins through CORS, without credentials.
+- **Sessions** are bearer tokens, not cookies. Requests with `X-Client: app` get the token in the sign-in response's body, and the app keeps it in Preferences. Browsers never get one, so page scripts can't read a session.
+- **Google sign-in** happens through the phone, since Google blocks its sign-in page inside apps. The app sends the resulting ID token to `POST /api/auth/native/google`, which checks it against Google's published keys (`backend/src/native.rs`). Tokens are issued for the website's OAuth client, so `GOOGLE_CLIENT_ID` covers both.
+- **Sign in with Apple** is on iOS only. The App Store requires it alongside Google, and Google Play doesn't. `POST /api/auth/native/apple` checks Apple's token for the bundle ID in `APPLE_APP_ID`. Like Google, a verified email signs in to the existing account with that email.
+- **Account deletion** is on the account page, for everyone, because both stores require it. It deletes the trips the person owns, for everyone on them.
+
+`mobile/src/native.ts` opens other sites in an in-app browser and handles Android's back gesture. `mobile/src/native.css` keeps the page clear of the status bar and home indicator.
+
+```sh
+mise run mobile:sync      # build, then copy into mobile/ios and mobile/android
+mise run mobile:android   # open in Android Studio
+```
+
+Opening the iOS project (`npx cap open ios` in `mobile/`) needs a Mac with Xcode. The `mobile` workflow builds both apps unsigned on every push that touches `frontend/` or `mobile/`, and the Android run saves a debug APK you can install on a phone.
+
+### Before the first store release
+
+- **Google, iOS:** create an "iOS" OAuth client for bundle ID `com.scottlapaglia.itinerary`, put its ID in `GOOGLE_IOS_CLIENT_ID` in `mobile/src/config.ts`, and add its reversed form (`com.googleusercontent.apps.…`) as a URL scheme in `mobile/ios/App/App/Info.plist`. Until then the iOS app hides the Google button.
+- **Google, Android:** create an "Android" OAuth client for package `com.scottlapaglia.itinerary` with the SHA-1 of each signing key: the debug key, your upload key, and Google Play's app signing key.
+- **Apple:** turn on the Sign in with Apple capability for the App ID in the developer portal. `mobile/ios/App/App/App.entitlements` already asks for it.
+- **Privacy policy:** both stores ask for its URL. The policy at scottlapaglia.com/privacy.html covers Meal Prepper only, so it needs a section on Itinerary.
+- Bump `versionCode`/`versionName` in `mobile/android/app/build.gradle` and the version in Xcode for each release.
 
 ## Deployment
 

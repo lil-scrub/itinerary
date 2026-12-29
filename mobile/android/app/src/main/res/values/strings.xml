@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Itinerary</string>
+    <string name="title_activity_main">Itinerary</string>
+    <string name="package_name">com.scottlapaglia.itinerary</string>
+    <string name="custom_url_scheme">com.scottlapaglia.itinerary</string>
+</resources>

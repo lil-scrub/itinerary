@@ -1,0 +1,17 @@
+/* The apps draw under the status bar and home indicator. iOS sets env(); Capacitor sets the
+   variables on Android. */
+:root {
+  --inset-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+  --inset-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+  --inset-left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+  --inset-right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
+}
+body { background: #fff; padding: var(--inset-top) var(--inset-right) 0 var(--inset-left); }
+/* Covers the status bar so scrolled content doesn't run under the clock. */
+body::before { content: ''; position: fixed; inset: 0 0 auto; z-index: 10; height: var(--inset-top); background: #fff; }
+.day-nav { top: var(--inset-top); }
+.foot { padding-bottom: calc(1.5rem + var(--inset-bottom)); }
+
+/* The website's Google button is a link. Here it's a button, beside Apple's. */
+button.google { width: 100%; background: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+.apple { display: flex; align-items: center; justify-content: center; gap: 0.6rem; width: 100%; margin-bottom: 0.75rem; padding: 0.75rem 1rem 0.65rem; border: 0; border-radius: 8px; background: #000; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }

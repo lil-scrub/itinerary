@@ -12,7 +12,7 @@ COOKIE_SECURE = "false" # local dev is plain http
 
 [tasks.install]
 description = "Install frontend deps and fetch Rust crates"
-run = ["npm --prefix frontend install", "cargo fetch --manifest-path backend/Cargo.toml"]
+run = ["npm --prefix frontend install", "npm --prefix mobile install", "cargo fetch --manifest-path backend/Cargo.toml"]
 
 [tasks."db:up"]
 description = "Start local Postgres (waits until healthy)"
@@ -52,12 +52,24 @@ run = [
   "cargo clippy --manifest-path backend/Cargo.toml -- -D warnings",
   "cargo fmt --manifest-path backend/Cargo.toml --check",
   "npm --prefix frontend run typecheck",
+  "npm --prefix mobile run typecheck",
 ]
 
 [tasks.test]
 description = "Run backend tests (each gets a temporary local database)"
 depends = ["db:up"]
 run = "cargo test --manifest-path backend/Cargo.toml"
+
+[tasks."mobile:sync"]
+description = "Build the frontend for the apps and copy it into the iOS and Android projects"
+dir = "mobile"
+run = "npm run sync"
+
+[tasks."mobile:android"]
+description = "Open the Android project in Android Studio"
+depends = ["mobile:sync"]
+dir = "mobile"
+run = "npx cap open android"
 
 [tasks.build]
 description = "Build the production image locally"
