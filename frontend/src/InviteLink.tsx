@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import * as api from './api'
+import { siteUrl } from './platform'
 
 type Props = { trip: api.Trip; busy: boolean; run: (action: () => Promise<void>) => Promise<boolean> }
 
@@ -19,7 +20,7 @@ export default function InviteLink({ trip, busy, run }: Props) {
     )
   }
 
-  const link = `${location.origin}/join/${trip.invite_token}`
+  const link = `${siteUrl}/join/${trip.invite_token}`
 
   async function copy() {
     try {

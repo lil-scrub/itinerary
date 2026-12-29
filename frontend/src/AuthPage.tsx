@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import * as api from './api'
+import { nativeSignIn } from './platform'
 import { Link } from './router'
 
 type Props = { mode: 'login' | 'signup'; onDone: (user: api.User) => void }
@@ -13,11 +14,27 @@ export default function AuthPage({ mode, onDone }: Props) {
   )
   const [busy, setBusy] = useState(false)
 
-  const [google, setGoogle] = useState(false)
+  const [providers, setProviders] = useState({ google: false, apple: false })
   useEffect(() => {
     // If this fails, the password form still works.
-    api.providers().then((p) => setGoogle(p.google), () => {})
+    api.providers().then(setProviders, () => {})
   }, [])
+  // In the apps, each button needs both the server and the phone to support it.
+  const nativeGoogle = nativeSignIn?.google
+  const google = providers.google && (!nativeSignIn || nativeGoogle)
+  const apple = providers.apple && nativeSignIn?.apple
+
+  async function signInWith(provider: () => Promise<api.User>) {
+    setBusy(true)
+    setError('')
+    try {
+      onDone(await provider())
+    } catch (err) {
+      // Closing the sign-in sheet isn't an error.
+      if ((err as { code?: string }).code !== 'USER_CANCELLED') setError((err as Error).message)
+      setBusy(false)
+    }
+  }
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -37,15 +54,25 @@ export default function AuthPage({ mode, onDone }: Props) {
   return (
     <main className="narrow">
       <h1>{isSignup ? 'Create an account' : 'Log in'}</h1>
-      {google && (
-        <>
+      {apple && (
+        <button className="apple" disabled={busy} onClick={() => signInWith(apple)}>
+          <AppleLogo />
+          Continue with Apple
+        </button>
+      )}
+      {google &&
+        (nativeGoogle ? (
+          <button className="google" disabled={busy} onClick={() => signInWith(nativeGoogle)}>
+            <GoogleLogo />
+            Continue with Google
+          </button>
+        ) : (
           <a className="google" href="/api/auth/google">
             <GoogleLogo />
             Continue with Google
           </a>
-          <p className="or">or use your email</p>
-        </>
-      )}
+        ))}
+      {(google || apple) && <p className="or">or use your email</p>}
       <form onSubmit={submit}>
         {isSignup && (
           <label>
@@ -88,6 +115,14 @@ export default function AuthPage({ mode, onDone }: Props) {
         )}
       </p>
     </main>
+  )
+}
+
+function AppleLogo() {
+  return (
+    <svg viewBox="0 0 17 20" width="17" height="20" aria-hidden="true">
+      <path fill="currentColor" d="M14.2 10.6c0-2.6 2.1-3.8 2.2-3.9-1.2-1.8-3.1-2-3.7-2-1.6-.2-3.1.9-3.9.9-.8 0-2-.9-3.4-.9C3.7 4.8 2 5.8 1.1 7.4c-1.9 3.3-.5 8.1 1.3 10.8.9 1.3 2 2.7 3.4 2.7 1.4-.1 1.9-.9 3.5-.9s2.1.9 3.5.9c1.5 0 2.4-1.3 3.3-2.6 1-1.5 1.5-3 1.5-3-.1 0-2.9-1.1-2.9-4.3zM11.6 3c.7-.9 1.2-2.1 1.1-3.3-1 0-2.3.7-3 1.6-.7.8-1.3 2-1.1 3.2 1.1.1 2.3-.6 3-1.5z" />
+    </svg>
   )
 }
 

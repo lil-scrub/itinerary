@@ -53,6 +53,8 @@ export type TripDetail = Trip & { people: Person[]; stops: Stop[] }
 export type Invite = Pick<Trip, 'name' | 'destination' | 'start_date' | 'end_date'> & { owner: string }
 export type InviteChoices = { joined_trip: number | null; unclaimed: Person[] }
 
+import { apiFetch } from './platform'
+
 /** Fired when the session has ended while someone was using the app. */
 export const SIGNED_OUT = 'app:signed-out'
 
@@ -68,7 +70,7 @@ export class ApiError extends Error {
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response
   try {
-    res = await fetch(`/api${path}`, {
+    res = await apiFetch(path, {
       method,
       headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -90,11 +92,13 @@ export const signup = (body: { name: string; email: string; password: string }) 
 export const login = (body: { email: string; password: string }) =>
   request<User>('POST', '/auth/login', body)
 export const logout = () => request<void>('POST', '/auth/logout')
-export const providers = () => request<{ google: boolean }>('GET', '/auth/providers')
+export const providers = () => request<{ google: boolean; apple: boolean }>('GET', '/auth/providers')
 export const me = () => request<User>('GET', '/auth/me')
 
 export const listCountries = () => request<Country[]>('GET', '/account/countries')
 export const updateAccount = (body: Pick<User, 'home_country' | 'show_transit'>) => request<User>('PUT', '/account', body)
+/** Also deletes the trips they own, for everyone on them. */
+export const deleteAccount = () => request<void>('DELETE', '/account')
 
 export const listTrips = () => request<Trip[]>('GET', '/trips')
 export const createTrip = (body: TripInput) => request<Trip>('POST', '/trips', body)

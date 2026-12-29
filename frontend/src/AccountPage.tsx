@@ -2,7 +2,9 @@ import { useEffect, useState, type FormEvent } from 'react'
 import * as api from './api'
 import { currencyName } from './currencies'
 
-export default function AccountPage({ user, onSaved }: { user: api.User; onSaved: (user: api.User) => void }) {
+type Props = { user: api.User; onSaved: (user: api.User) => void; onDeleted: () => void }
+
+export default function AccountPage({ user, onSaved, onDeleted }: Props) {
   const [countries, setCountries] = useState<(api.Country & { name: string })[]>()
   const [country, setCountry] = useState(user.home_country ?? '')
   const [transit, setTransit] = useState(user.show_transit)
@@ -33,6 +35,17 @@ export default function AccountPage({ user, onSaved }: { user: api.User; onSaved
       setError((err as Error).message)
     }
     setBusy(false)
+  }
+
+  async function remove() {
+    if (!window.confirm("Delete your account? Trips you own are deleted for everyone on them. This can't be undone.")) return
+    setError('')
+    try {
+      await api.deleteAccount()
+      onDeleted()
+    } catch (e) {
+      setError((e as Error).message)
+    }
   }
 
   const currency = countries?.find((c) => c.code === country)?.currency
@@ -84,6 +97,9 @@ export default function AccountPage({ user, onSaved }: { user: api.User; onSaved
           <button className="button" onClick={load}>Try again</button>
         </>
       )}
+      <p className="danger">
+        <button className="text-button" onClick={remove}>Delete your account</button>
+      </p>
     </main>
   )
 }

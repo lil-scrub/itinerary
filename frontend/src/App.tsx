@@ -97,7 +97,13 @@ export default function App() {
       if (session.status === 'in') {
         if (path === '/trips') return <Trips user={session.user} />
         if (path === '/trips/new') return <NewTrip user={session.user} />
-        if (path === '/account') return <AccountPage user={session.user} onSaved={(user) => setSession({ status: 'in', user })} />
+        if (path === '/account') {
+          const deleted = () => {
+            setSession({ status: 'out' })
+            navigate('/')
+          }
+          return <AccountPage user={session.user} onSaved={(user) => setSession({ status: 'in', user })} onDeleted={deleted} />
+        }
         const id = Number(trip![1])
         if (trip![2] === '/people') return <PeoplePage key={id} id={id} user={session.user} />
         return trip![2] ? <EditTrip key={id} id={id} user={session.user} /> : <TripPage key={id} id={id} user={session.user} changes={changes.filter((c) => c.trip_id === id)} onDismiss={dismiss} />
